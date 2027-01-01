@@ -72,6 +72,10 @@ castlingKingsideFile = e
 castlingQueensideFile = b
 startFen = rbnkbr/pppppp/6/6/PPPPPP/RBNKBR w KQkq - 0 1
 
+[initialkingmove:chess]
+king = k:KiD
+doubleStepRegionWhite = *1
+
 [passchess:chess]
 pass = true
 
@@ -172,6 +176,12 @@ pawnTypes = ps
 [repetitionloss:chess]
 nFoldValue = loss
 
+[whitedrawodds:chess]
+materialCounting = whitedrawodds
+
+[unweightedcounting:chess]
+materialCounting = unweighted
+
 [royalpiecepromotion:chess]
 king = -
 commoner = k
@@ -253,6 +263,9 @@ variant_positions = {
         "8/8/8/8/A7/6k1/8/1K6 w - - 0 1": (False, True),  # KA vs K
     },
     "seirawan": {
+        # gates without castling rights
+        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/QBBNNRKR[HEhe] w BCDFGbcdfg - 0 1": (False, False),
+        "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPPKPPP/RNBQ1BNR[HEhe] b ABCDFGHkqbcdfg - 1 2": (False, False),
         "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR[HEhe] w KQBCDFGkqbcdfg - 0 1": (False, False),  # startpos
         "k7/8/8/8/8/8/8/K7[] w - - 0 1": (True, True),  # K vs K
         "k7/8/8/8/8/8/8/KH6[] w - - 0 1": (False, True),  # KH vs K
@@ -290,6 +303,11 @@ variant_positions = {
         "5k3/4a4/3CN4/9/1PP5p/9/8P/4C4/4A4/2B1K4 w - - 0 46": (False, False),  # issue #53
         "4k4/9/9/9/9/4B4/4B4/9/9/4K4 w - - 0 1": (False, True),  # KEE vs K
         "4k4/9/9/9/9/9/9/9/4A4/4KC3 w - - 0 1": (False, True),  # KCA vs K
+        "9/4k4/9/9/9/9/9/9/3K5/9 w - - 0 1": (True, False),  # K vs K, material counting
+        "9/4k4/9/9/9/9/9/9/3K5/9 b - - 0 1": (True, False),  # K vs K, material counting
+    },
+    "janggicasual": {
+        "9/4k4/9/9/9/9/9/9/3K5/9 w - - 0 1": (True, True),  # K vs K, no material counting
     },
     "shako": {
         "k9/10/10/10/10/10/10/10/10/KC8 w - - 0 1": (True, True),  # KC vs K
@@ -316,6 +334,23 @@ variant_positions = {
     },
     "repetitionloss": {
         "k7/8/8/8/8/8/8/K7 w - - 0 1": (False, False),  # K vs K
+    },
+    "armageddon": {
+        "k7/8/8/8/8/8/8/K7 w - - 0 1": (True, False),  # K vs K
+        "k7/8/8/8/8/8/8/K7 b - - 0 1": (True, False),  # K vs K
+        "k7/8/8/8/8/8/8/KN6 w - - 0 1": (True, False),  # KN vs K
+        "k7/8/8/8/8/8/8/KB6 b - - 0 1": (True, False),  # KB vs K
+        "kn6/8/8/8/8/8/8/K7 w - - 0 1": (True, False),  # K vs KN
+        "k7/8/8/8/8/8/8/KR6 w - - 0 1": (False, False),  # KR vs K
+    },
+    "whitedrawodds": {
+        "k7/8/8/8/8/8/8/K7 w - - 0 1": (False, True),  # K vs K
+        "kn6/8/8/8/8/8/8/K7 b - - 0 1": (False, True),  # K vs KN
+    },
+    "unweightedcounting": {
+        "k7/8/8/8/8/8/8/K7 w - - 0 1": (True, True),  # K vs K
+        "k7/2K5/8/8/3N4/8/8/8 w - - 0 1": (False, True),  # KN vs K
+        "kb6/8/8/8/8/8/8/K7 w - - 0 1": (True, False),  # K vs KB
     },
     "snort": {
         "8/8/8/8/8/8/8/8 w - - 0 1": (False, False),  # startpos, free drops
@@ -363,6 +398,7 @@ invalid_variant_positions = {
     "seirawan": {
         "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQK1NR[HEhe] w KQBCDFGkqbcdfg - 0 1",  # white gating flag
         "rnbqkb1r/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR[HEhe] w KQBCDFGkqbcdfg - 0 1",  # black gating flag
+        "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPPKPPP/RNBQ1BNR[HEhe] b KQABCDFGHkqbcdfg - 1 2",  # white king has moved
     }
 }
 
@@ -412,6 +448,56 @@ class TestPyffish(unittest.TestCase):
 
         result = sf.start_fen("shogun")
         self.assertEqual(result, SHOGUN)
+
+    def test_unknown_variant(self):
+        # unknown variant names used to crash with a segmentation fault
+        variant = "nonexistentvariant"
+        calls = [
+            lambda: sf.start_fen(variant),
+            lambda: sf.two_boards(variant),
+            lambda: sf.captures_to_hand(variant),
+            lambda: sf.get_san(variant, "startpos", "e2e4"),
+            lambda: sf.get_san_moves(variant, "startpos", ["e2e4"]),
+            lambda: sf.legal_moves(variant, "startpos", []),
+            lambda: sf.get_fen(variant, "startpos", []),
+            lambda: sf.gives_check(variant, "startpos", []),
+            lambda: sf.is_capture(variant, "startpos", [], "e2e4"),
+            lambda: sf.piece_to_partner(variant, "startpos", []),
+            lambda: sf.game_result(variant, "startpos", []),
+            lambda: sf.is_immediate_game_end(variant, "startpos", []),
+            lambda: sf.is_optional_game_end(variant, "startpos", []),
+            lambda: sf.has_insufficient_material(variant, "startpos", []),
+            lambda: sf.validate_fen("8/8/8/8/8/8/8/8 w - - 0 1", variant),
+            lambda: sf.get_fog_fen("8/8/8/8/8/8/8/8 w - - 0 1", variant),
+        ]
+        for call in calls:
+            with self.assertRaises(ValueError):
+                call()
+
+    def test_invalid_move(self):
+        moves = ["e2e4", "e2e4"]
+        calls = [
+            lambda: sf.get_san_moves("chess", CHESS, moves),
+            lambda: sf.legal_moves("chess", CHESS, moves),
+            lambda: sf.get_fen("chess", CHESS, moves),
+            lambda: sf.gives_check("chess", CHESS, moves),
+            lambda: sf.is_capture("chess", CHESS, moves, "e7e5"),
+            lambda: sf.piece_to_partner("chess", CHESS, moves),
+            lambda: sf.is_immediate_game_end("chess", CHESS, moves),
+            lambda: sf.is_optional_game_end("chess", CHESS, moves),
+            lambda: sf.has_insufficient_material("chess", CHESS, moves),
+        ]
+        for call in calls:
+            with self.assertRaises(ValueError):
+                call()
+        with self.assertRaises(ValueError):
+            sf.get_san("chess", CHESS, "e2e5")
+        with self.assertRaises(ValueError):
+            sf.is_capture("chess", CHESS, [], "e2e5")
+        with self.assertRaises(TypeError):
+            sf.legal_moves("chess", CHESS, [5])
+        with self.assertRaises(TypeError):
+            sf.get_san_moves("chess", CHESS, [5])
 
     def test_legal_moves(self):
         fen = "10/10/10/10/10/k9/10/K9 w - - 0 1"
@@ -527,6 +613,10 @@ class TestPyffish(unittest.TestCase):
         # d1e1 is a normal king move, so castling has to be d1f1
         result = sf.legal_moves("diana", "rbnk1r/pppbpp/3p2/5P/PPPPPB/RBNK1R w KQkq - 2 3", [])
         self.assertIn("d1f1", result)
+        # e1g1 is an initial king move, so castling has to be e1h1
+        result = sf.legal_moves("initialkingmove", "4k3/8/8/8/8/8/8/4K2R w K - 0 1", [])
+        self.assertIn("e1g1", result)
+        self.assertIn("e1h1", result)
 
         # Atomic960 castling
         fen = "7k/8/8/8/8/8/2PP4/1RK4q w Q - 0 1"
@@ -573,6 +663,11 @@ class TestPyffish(unittest.TestCase):
         fen = "r1q1q1r1/8/3k4/8/8/8/8/4K3 w ega - 0 1"
         self.assertEqual(sf.get_fen("castlingqueen", fen, [], True), fen)
 
+    def test_many_moves(self):
+        # Each move is combined with each free square for the duck
+        result = sf.legal_moves("duck", "Q5Q1/3Q4/1Q5Q/4Q3/1Q5Q/3Q1Q2/Q5kQ/2QK2Q1 w - - 0 1", [])
+        self.assertEqual(len(result), 10997)
+
     def test_wall_only_evasions(self):
         # A wall placed without moving a piece can block a check
         moves = sf.legal_moves("atlantis", "7k/8/8/8/8/8/8/K6r w - - 0 1", [])
@@ -597,6 +692,16 @@ class TestPyffish(unittest.TestCase):
         self.assertEqual(result, "8/rnbqkbnr/pppppppp/8/8/8/PPPPPPPP/RNBQKBNR w KQ - 0 1")
         result = sf.get_fen("chess", "r7/1nbqkbnr/pppppppp/8/8/P6P/RPPPPPPR/1NBQKBN1 w KQkq - 0 1", [])
         self.assertEqual(result, "r7/1nbqkbnr/pppppppp/8/8/P6P/RPPPPPPR/1NBQKBN1 w - - 0 1")
+
+        # gates do not imply castling rights
+        fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/QBBNNRKR[EHeh] w BCDFGbcdfg - 0 1"
+        self.assertEqual(sf.get_fen("seirawan", fen, []), fen)
+        fen = "4k3/8/8/8/8/8/8/R5K1[EH] w AG - 0 1"
+        self.assertEqual(sf.get_fen("seirawan", fen, []), fen)
+        self.assertNotIn("g1c1", sf.legal_moves("seirawan", fen, []))
+        fen = "4k3/8/8/8/8/8/8/5K1R[] w H - 0 1"
+        self.assertEqual(sf.get_fen("seirawan", fen, []), "4k3/8/8/8/8/8/8/5K1R[] w - - 0 1")
+        self.assertIn("f1h1", sf.legal_moves("seirawan", fen, [], True))
 
         # alternative piece symbols
         result = sf.get_fen("janggi", "rhea1aehr/4k4/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/4K4/RHEA1AEHR w - - 0 1", [])
@@ -828,6 +933,14 @@ class TestPyffish(unittest.TestCase):
         result = sf.get_san("chess", fen, "f4d4")
         self.assertEqual(result, "Rfd4")
 
+        # gating moves of two rooks to the same square
+        gating_fen = "r6r/pppkpppp/8/3p4/3P4/8/PPPKPPPP/R6R[HEhe] w AHah - 0 1"
+        self.assertEqual(sf.get_san("seirawan", gating_fen, "a1b1h"), "Rab1/H")
+        self.assertEqual(sf.get_san("seirawan", gating_fen, "h1b1h"), "Rhb1/H")
+        # the other rook has moved already
+        gating_fen = "r6r/pppkpppp/8/3p4/3P4/8/PPPKPPPP/R6R[HEhe] w Aah - 0 1"
+        self.assertEqual(sf.get_san("seirawan", gating_fen, "a1b1h"), "Rb1/H")
+
         result = sf.get_san("chess", fen, "d2d4")
         self.assertEqual(result, "R2d4")
 
@@ -1031,6 +1144,13 @@ class TestPyffish(unittest.TestCase):
         result = sf.get_san("makruk", fen, "c3d4", False, sf.NOTATION_THAI_LAN)
         self.assertEqual(result, "ค ค๓-ง๔")
 
+        # Drops
+        fen = sf.start_fen("sittuyin")
+        result = sf.get_san("sittuyin", fen, "F@e2", False, sf.NOTATION_THAI_SAN)
+        self.assertEqual(result, "ม็@จ๒")
+        result = sf.get_san("sittuyin", fen, "F@e2", False, sf.NOTATION_THAI_LAN)
+        self.assertEqual(result, "ม็ @จ๒")
+
         # Distinction between the regular met and the promoted pawn
         fen = "4k3/8/4M3/4S3/8/2S5/8/4K3 w - - 0 1"
         result = sf.get_san("makruk", fen, "e6d5", False, sf.NOTATION_THAI_SAN)
@@ -1141,6 +1261,13 @@ class TestPyffish(unittest.TestCase):
         result = sf.gives_check("janggi", "4ka3/4a4/9/4R4/2B6/9/9/5K3/4p4/3r5 b - - 0 113", ["e2f2"])
         self.assertTrue(result)
 
+        # king with an asymmetrical move
+        sf.load_variant_config("[royalhorse:chess]\nking = k:nN")
+        result = sf.gives_check("royalhorse", "8/8/8/3k4/3P4/8/K7/8 w - - 0 1", ["a2c3"])
+        self.assertTrue(result)
+        result = sf.gives_check("royalhorse", "8/8/8/3k4/2RP4/8/K7/8 w - - 0 1", ["a2c3"])
+        self.assertFalse(result)
+
     def test_is_capture(self):
         result = sf.is_capture("chess", CHESS, [], "e2e4")
         self.assertFalse(result)
@@ -1236,8 +1363,21 @@ class TestPyffish(unittest.TestCase):
             if game_result is not None:
                 self.assertEqual(result[1], game_result)
 
+    def test_no_checks_remaining(self):
+        board = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR"
+        for color, checks, value in (
+            ("w", "0+3", sf.VALUE_MATE),
+            ("w", "3+0", -sf.VALUE_MATE),
+            ("b", "0+3", -sf.VALUE_MATE),
+            ("b", "3+0", sf.VALUE_MATE),
+        ):
+            fen = "{} {} KQkq - {} 0 1".format(board, color, checks)
+            self.assertEqual(sf.is_immediate_game_end("3check", fen, []), (True, value))
+            self.assertEqual(sf.legal_moves("3check", fen, []), [])
+
     def test_is_immediate_game_end(self):
         self._check_immediate_game_end("capablanca", CAPA, [], False)
+        self.assertEqual(sf.is_immediate_game_end("capablanca", CAPA, []), (False, 0))
 
         # Alapo requires enough safe flag pieces, even when extra pieces reached the goal
         self._check_immediate_game_end("alapo", "RR4/6/6/rr4/6/6 b - - 0 1", [], False)
@@ -1270,6 +1410,7 @@ class TestPyffish(unittest.TestCase):
 
     def test_is_optional_game_end(self):
         self._check_optional_game_end("capablanca", CAPA, [], False)
+        self.assertEqual(sf.is_optional_game_end("capablanca", CAPA, []), (False, 0))
 
         # sittuyin stalemate due to optional promotion
         self._check_optional_game_end("sittuyin", "1k4PK/3r4/8/8/8/8/8/8[] w - - 0 1", [], True, sf.VALUE_DRAW)

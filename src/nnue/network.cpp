@@ -46,8 +46,15 @@
 //     const unsigned char *const gEmbeddedNNUEEnd;     // a marker to the end
 //     const unsigned int         gEmbeddedNNUESize;    // the size of the embedded file
 // Note that this does not work in Microsoft Visual Studio.
-#if !defined(_MSC_VER) && !defined(NNUE_EMBEDDING_OFF)
+#if !defined(UNIVERSAL_BINARY) && !defined(_MSC_VER) && !defined(NNUE_EMBEDDING_OFF)
 INCBIN(EmbeddedNNUE, EvalFileDefaultName);
+#elif defined(UNIVERSAL_BINARY_MACOS_X86_SLICE) && !defined(NNUE_EMBEDDING_OFF)
+// Determined at runtime, see universal/nnue_embed.cpp
+extern const unsigned char* const gEmbeddedNNUEData;
+extern const unsigned int         gEmbeddedNNUESize;
+#elif defined(UNIVERSAL_BINARY) && !defined(NNUE_EMBEDDING_OFF)
+extern const unsigned char gEmbeddedNNUEData[];
+extern const unsigned int  gEmbeddedNNUESize;
 #else
 const unsigned char                         gEmbeddedNNUEData[1] = {0x0};
 [[maybe_unused]] const unsigned char* const gEmbeddedNNUEEnd     = &gEmbeddedNNUEData[1];
@@ -312,6 +319,15 @@ bool Network::save(const std::optional<std::string>& filename) const {
     std::string actualFilename;
     std::string msg;
 
+    // Check this before the file is opened, since that clears an existing file
+    if (evalFile.current.empty() || evalFile.current == "None" || !impl)
+    {
+        msg = "Failed to export a net. No network file is currently loaded";
+
+        sync_cout << msg << sync_endl;
+        return false;
+    }
+
     if (filename.has_value())
         actualFilename = filename.value();
     else
@@ -398,6 +414,11 @@ void Network::load_internal(const Variant* v) {
             setp(p, p + n);
         }
     };
+
+#if defined(UNIVERSAL_BINARY_MACOS_X86_SLICE) && !defined(NNUE_EMBEDDING_OFF)
+    if (gEmbeddedNNUEData == nullptr)  // failed embedded load
+        return;
+#endif
 
     MemoryBuffer buffer(const_cast<char*>(reinterpret_cast<const char*>(gEmbeddedNNUEData)),
                         size_t(gEmbeddedNNUESize));

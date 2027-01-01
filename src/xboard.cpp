@@ -17,9 +17,11 @@
 */
 
 #include <algorithm>
+#include <chrono>
 #include <iostream>
 #include <iterator>
 #include <string>
+#include <thread>
 
 #include "engine.h"
 #include "evaluate.h"
@@ -88,10 +90,13 @@ void StateMachine::ponder() {
 
 void StateMachine::start_pending_ponder() {
 
-    std::lock_guard<std::mutex> lock(mutex);
-    // The ponder search might have been started already by process_command()
-    if (ponderMove.load() != MOVE_NONE)
-        ponder();
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        // The ponder search might have been started already by process_command()
+        if (ponderMove.load() != MOVE_NONE)
+            ponder();
+    }
+    --ponderThreads;  // The state machine can be deleted from now on
 }
 
 // stop() stops an ongoing search (if any)
@@ -120,6 +125,22 @@ bool StateMachine::stop(bool abort) {
         Threads.main_manager()->ponder = false;
     }
     return aborted;
+}
+
+// finish() stops the search for good. A pending ponder search is not started anymore,
+// so the state machine can be deleted afterwards.
+
+void StateMachine::finish() {
+
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        // In two-board variants a search only stops waiting for a piece from the
+        // partner if it is aborted
+        stop(pos.two_boards());
+        ponderMove = MOVE_NONE;
+    }
+    while (ponderThreads.load())
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
 }
 
 // setboard() is called when engine receives the "setboard" XBoard command.
@@ -245,7 +266,8 @@ void StateMachine::process_command(std::string token, std::istringstream& is) {
                   << "variants=\"" << vars << "\"" << Options << sync_endl;
         sync_cout << "feature done=1" << sync_endl;
     }
-    else if (token == "accepted" || token == "rejected")
+    else if (token == "accepted" || token == "rejected" || token == "post" || token == "nopost"
+             || token == ".")
     {}
     else if (token == "hover" || token == "put")
     {}
@@ -292,11 +314,15 @@ void StateMachine::process_command(std::string token, std::istringstream& is) {
     else if (token == "new")
     {
         stop();
+        // Other variants are selected by the variant command after this one
+        if (Options["UCI_Variant"] != "chess")
+            Options["UCI_Variant"].set_default("chess");
         Search::clear();
         setboard();
         // play second by default
-        playColor   = ~pos.side_to_move();
-        Threads.sit = false;
+        playColor    = ~pos.side_to_move();
+        limits.depth = 0;
+        Threads.sit  = false;
         Partner.reset();
     }
     else if (token == "variant")
@@ -319,59 +345,68 @@ void StateMachine::process_command(std::string token, std::istringstream& is) {
     else if (token == "go")
     {
         stop();
-        playColor = pos.side_to_move();
-        go(limits);
+        playColor       = pos.side_to_move();
         moveAfterSearch = true;
+        go(limits);
     }
     else if (token == "level" || token == "st" || token == "sd" || token == "time"
              || token == "otim")
     {
         int num;
+        // Zero would mean that there is no limit
+        constexpr TimePoint MinTime = 1;
+        // Checks that nothing follows a number, e.g. a unit
+        const auto endOfNumber = [&is]() { return is.eof() || isspace(is.peek()); };
         if (token == "level")
         {
-            // moves to go
-            is >> limits.movestogo;
-            // base time
-            is >> token;
-            size_t idx = token.find(":");
-            if (idx != std::string::npos)
-                num = std::stoi(token.substr(0, idx)) * 60 + std::stoi(token.substr(idx + 1));
-            else
-                num = std::stoi(token) * 60;
-            limits.time[WHITE] = num * 1000;
-            limits.time[BLACK] = num * 1000;
+            int         movesToGo, minutes, seconds = 0;
+            std::string baseTime;
+            char        separator;
             // Increment, read as a real number of seconds. The protocol only
             // documents whole seconds here, but the clocks themselves are
             // exchanged in centiseconds via time/otim, so the increment is the
             // only part of a time control such as 10+0.1 that could not be
-            // expressed. Whole-second increments parse exactly as before.
+            // expressed.
             double inc;
-            is >> inc;
-            limits.inc[WHITE] = TimePoint(inc * 1000);
-            limits.inc[BLACK] = TimePoint(inc * 1000);
+            is >> movesToGo >> baseTime >> inc;
+            // The base time is given as minutes or minutes:seconds
+            std::istringstream ss(baseTime);
+            // Keep the time control if a parameter is invalid
+            if (is && endOfNumber() && ss >> minutes
+                && (ss.eof() || (ss >> separator >> seconds && separator == ':' && ss.eof())))
+            {
+                limits.movestogo   = movesToGo;
+                limits.movetime    = 0;
+                limits.time[WHITE] = limits.time[BLACK] =
+                  std::max(TimePoint(minutes * 60 + seconds) * 1000, MinTime);
+                limits.inc[WHITE] = limits.inc[BLACK] = TimePoint(inc * 1000);
+            }
         }
-        else if (token == "sd")
-            is >> limits.depth;
         else if (token == "st")
         {
-            is >> num;
-            limits.movetime    = num * 1000;
-            limits.time[WHITE] = limits.time[BLACK] = 0;
+            double seconds;
+            if (is >> seconds && endOfNumber())
+            {
+                limits.movetime    = std::max(TimePoint(seconds * 1000), MinTime);
+                limits.time[WHITE] = limits.time[BLACK] = 0;
+            }
         }
+        else if (!(is >> num && endOfNumber()))
+        {}
+        else if (token == "sd")
+            limits.depth = num;
         // Note: time/otim are in centi-, not milliseconds
         else if (token == "time")
         {
-            is >> num;
             Color us = playColor != COLOR_NB ? playColor : pos.side_to_move();
             if (limits.time[us])
-                limits.time[us] = num * 10;
+                limits.time[us] = std::max(TimePoint(num) * 10, MinTime);
         }
         else if (token == "otim")
         {
-            is >> num;
             Color them = playColor != COLOR_NB ? ~playColor : ~pos.side_to_move();
             if (limits.time[them])
-                limits.time[them] = num * 10;
+                limits.time[them] = std::max(TimePoint(num) * 10, MinTime);
         }
     }
     else if (token == "setboard")
@@ -390,8 +425,10 @@ void StateMachine::process_command(std::string token, std::istringstream& is) {
             std::string passMove = "@@@@";
             if ((m = UCI::to_move(pos, passMove)) != MOVE_NONE)
                 do_move(m);
-            // apply setboard if passing does not lead to a match
-            if (pos.key() != p.key())
+            // Apply setboard if passing is illegal or does not lead to a match. The key of the state
+            // does not depend on the halfmove clock, which GUIs might count differently.
+            if (m == MOVE_NONE || pos.state()->key != p.state()->key
+                || pos.game_ply() != p.game_ply())
                 setboard(fen);
         }
         else
@@ -401,8 +438,8 @@ void StateMachine::process_command(std::string token, std::istringstream& is) {
             go(analysisLimits);
         else if (pos.side_to_move() == playColor)
         {
-            go(limits);
             moveAfterSearch = true;
+            go(limits);
         }
     }
     else if (token == "cores")
@@ -469,25 +506,23 @@ void StateMachine::process_command(std::string token, std::istringstream& is) {
         stop();
         Options["UCI_AnalyseMode"] = std::string("false");
     }
-    else if (token == "undo")
+    else if (token == "undo" || token == "remove")
     {
-        stop();
-        if (moveList.size())
+        const size_t count    = token == "undo" ? 1 : 2;
+        bool         thinking = stop();
+        // Without enough moves the command is ignored, so continue the search then
+        if (moveList.size() >= count)
         {
-            undo_move();
-            if (Options["UCI_AnalyseMode"])
-                go(analysisLimits);
+            for (size_t i = 0; i < count; ++i)
+                undo_move();
+            thinking = false;
         }
-    }
-    else if (token == "remove")
-    {
-        stop();
-        if (moveList.size())
+        if (Options["UCI_AnalyseMode"])
+            go(analysisLimits);
+        else if (thinking)
         {
-            undo_move();
-            undo_move();
-            if (Options["UCI_AnalyseMode"])
-                go(analysisLimits);
+            moveAfterSearch = true;
+            go(limits);
         }
     }
     // Bughouse commands
@@ -510,10 +545,12 @@ void StateMachine::process_command(std::string token, std::istringstream& is) {
     }
     else if (token == "holding")
     {
-        bool thinking = stop();
+        // The command is ignored in variants without pieces in hand
+        const bool hasHoldings = pos.fen().find(']') != std::string::npos;
+        const bool thinking    = hasHoldings && stop();
         // holding [<white>] [<black>] <color><piece>
         std::string white_holdings, black_holdings;
-        if (std::getline(is, token, '[') && std::getline(is, white_holdings, ']')
+        if (hasHoldings && std::getline(is, token, '[') && std::getline(is, white_holdings, ']')
             && std::getline(is, token, '[') && std::getline(is, black_holdings, ']'))
         {
             std::string fen;

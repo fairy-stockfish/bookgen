@@ -140,7 +140,7 @@ inline std::string piece(const Position& pos, Move m, Notation n) {
     else if (is_shogi(n) && type_of(m) == DROP && dropped_piece_type(m) != in_hand_piece_type(m))
         return "+" + std::string(1, toupper(pos.piece_to_char()[in_hand_piece_type(m)]));
     else if (is_thai(n))
-        return piece_to_thai_char(pc, pos.is_promoted(from));
+        return piece_to_thai_char(pc, type_of(m) != DROP && pos.is_promoted(from));
     else if (pos.piece_to_char_synonyms()[pc] != ' ')
         return std::string(1, toupper(pos.piece_to_char_synonyms()[pc]));
     else
@@ -254,6 +254,9 @@ inline Disambiguation disambiguation_level(const Position& pos, Move m, Notation
         // Construct a potential move with identical special move flags
         // and only a different "from" square.
         Move testMove = Move(m.raw() ^ make_move(from, to).raw() ^ make_move(s, to).raw());
+        // The gated piece is placed on the "from" square
+        if (is_gating(m))
+            testMove = make_gating<NORMAL>(s, to, gating_type(m), s);
         if (pos.pseudo_legal(testMove) && pos.legal(testMove)
             && !(is_shogi(n) && pos.unpromoted_piece_on(s) != pos.unpromoted_piece_on(from)))
             others |= s;
@@ -391,6 +394,10 @@ inline bool has_insufficient_material(Color c, const Position& pos) {
     if (pos.captures_to_hand() || pos.free_drops() || pos.count_in_hand(c, ALL_PIECES)
         || (pos.extinction_value() != VALUE_NONE && !pos.extinction_pseudo_royal())
         || (pos.variant()->nFoldRule && pos.variant()->nFoldValue != VALUE_DRAW)
+        // The side that wins by material counting if the game would end now
+        || (pos.material_counting()
+            && pos.material_counting_result()
+                 == (c == pos.side_to_move() ? VALUE_MATE : -VALUE_MATE))
         || (pos.flag_region(c) && pos.count(c, pos.flag_piece(c))))
         return false;
 
@@ -442,20 +449,26 @@ inline bool has_insufficient_material(Color c, const Position& pos) {
 
     Bitboard unbound = pos.pieces() ^ restricted ^ colorbound;
 
+    // Can a stalemate be won? With draw odds only the side having the odds wins by it,
+    // which is handled above. The other material counting rules depend on the pieces.
+    const bool decisiveStalemate = pos.variant()->stalemateValue != VALUE_DRAW
+                                || pos.material_counting() == JANGGI_MATERIAL
+                                || pos.material_counting() == UNWEIGHTED_MATERIAL;
+
     // Color-bound pieces
     if ((colorbound & pos.pieces(c))
         && (((DarkSquares & colorbound) && (~DarkSquares & colorbound)) || unbound
-            || pos.stalemate_value() != VALUE_DRAW || pos.check_counting() || pos.makpong()))
+            || decisiveStalemate || pos.check_counting() || pos.makpong()))
         return false;
 
     // Unbound pieces require one helper piece of either color
     if ((pos.pieces(c) & unbound)
-        && (popcount(pos.pieces() ^ restricted) >= 2 || pos.stalemate_value() != VALUE_DRAW
-            || pos.check_counting() || pos.makpong()))
+        && (popcount(pos.pieces() ^ restricted) >= 2 || decisiveStalemate || pos.check_counting()
+            || pos.makpong()))
         return false;
 
     // Non-draw stalemate with lone custom king
-    if (pos.stalemate_value() != VALUE_DRAW && pos.king_type() != KING && pos.pieces(c, KING)
+    if (decisiveStalemate && pos.king_type() != KING && pos.pieces(c, KING)
         && (pos.board_bb(c, KING) & pos.board_bb(~c, KING)))
         return false;
 
@@ -866,7 +879,10 @@ check_standard_castling(std::array<std::string, 2>&                   castlingIn
 
     for (Color c : {WHITE, BLACK})
     {
-        if (castlingInfoSplitted[c].size() == 0)
+        // With gating, the flags for files can specify gates without castling rights
+        const bool onlyGates =
+          v->gating && castlingInfoSplitted[c].find_first_of("kq") == std::string::npos;
+        if (castlingInfoSplitted[c].size() == 0 || onlyGates)
             continue;
         if (kingPositions[c] != kingPositionsStart[c])
         {

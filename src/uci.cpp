@@ -179,13 +179,15 @@ void UCIEngine::go(istringstream& is, const std::vector<Move>& banmoves) {
             is >> limits.inc[~pos.side_to_move()], limits.inc[~pos.side_to_move()] *= secResolution;
         // USI commands
         else if (token == "byoyomi")
-        {
-            int byoyomi = 0;
-            is >> byoyomi;
-            limits.inc[WHITE] = limits.inc[BLACK] = byoyomi;
-            limits.time[WHITE] += byoyomi;
-            limits.time[BLACK] += byoyomi;
-        }
+            is >> limits.byoyomi;
+
+    // The times and the byoyomi can be given in any order
+    if (limits.byoyomi)
+    {
+        limits.inc[WHITE] = limits.inc[BLACK] = limits.byoyomi;
+        limits.time[WHITE] += limits.byoyomi;
+        limits.time[BLACK] += limits.byoyomi;
+    }
 
     if (limits.perft)
     {
@@ -437,7 +439,11 @@ void UCIEngine::benchmark(std::istream& args) {
     engine->set_on_iter([](const auto&) {});
     engine->set_on_update_no_moves([](const auto&) {});
     engine->set_on_bestmove([](const auto&, const auto&) {});
-    engine->set_on_verify_networks([](const auto&) {});
+    // The engine terminates after an error, so show at least these messages
+    engine->set_on_verify_networks([](std::string_view msg) {
+        if (msg.substr(0, 6) == "ERROR:")
+            std::cerr << '\n' << msg << std::flush;
+    });
 
     const std::string previousVariant  = Options["UCI_Variant"];
     const bool        previousChess960 = Options["UCI_Chess960"];
@@ -746,8 +752,16 @@ void UCIEngine::loop() {
             // Changing the default variant reloads the networks, which waits for the
             // search to finish. Stop it first as for setoption, since a protocol
             // command during an infinite search or pondering blocked the engine for good.
-            engine->stop();
-            engine->wait_for_search_finished();
+            // In XBoard mode, this also prevents that a pending ponder search is started.
+            if (CurrentProtocol == XBOARD)
+                XBoard::stateMachine->finish();
+            else
+            {
+                engine->stop();
+                engine->wait_for_search_finished();
+                // XBoard mode takes back the ponder move if this is set
+                engine->set_ponderhit(false);
+            }
 
             CurrentProtocol       = token == "uci"
                                     ? (CurrentProtocol == UCI_CYCLONE ? UCI_CYCLONE : UCI_GENERAL)
@@ -881,6 +895,9 @@ void UCIEngine::loop() {
                       << sync_endl;
 
     } while (token != "quit" && argc == 1);  // The command-line arguments are one-shot
+
+    if (CurrentProtocol == XBOARD)
+        XBoard::stateMachine->finish();
 }
 
 
@@ -1051,6 +1068,14 @@ string UCI::dropped_piece(const Position& pos, Move m) {
 }
 
 
+// Checks whether a castling move is written as O-O or O-O-O, as required by the
+// XBoard protocol (CECP) for Chess960. Moves with additional information, i.e.,
+// gating or walls, use coordinates.
+static bool is_xboard_castling(const Position& pos, Move m) {
+    return CurrentProtocol == XBOARD && pos.is_chess960() && type_of(m) == CASTLING && !is_gating(m)
+        && !pos.walling();
+}
+
 /// UCI::move() converts a Move to a string in coordinate notation (g1f3, a7a8q).
 /// The only special case is castling where the e1g1 notation is printed in
 /// standard chess mode and in e1h1 notation it is printed in Chess960 mode.
@@ -1070,14 +1095,23 @@ string UCI::move(const Position& pos, Move m) {
     if (is_pass(m) && CurrentProtocol == XBOARD)
         return "@@@@";
 
+    if (is_xboard_castling(pos, m))
+        return to > from ? "O-O" : "O-O-O";
+
     if (is_gating(m) && gating_square(m) == to)
         from = to_sq(m), to = from_sq(m);
     else if (type_of(m) == CASTLING && !pos.is_chess960())
     {
         to = make_square(to > from ? pos.castling_kingside_file() : pos.castling_queenside_file(),
                          rank_of(from));
-        // If the castling move is ambiguous with a normal king move, switch to 960 notation
-        if (pos.pseudo_legal(make_move(from, to)))
+        // If the king could also make a normal move to that square, switch to 960 notation.
+        // This must not depend on the pieces on the board, since the move might be a later
+        // or the last move of the position.
+        const Color c  = rank_of(from) == pos.castling_rank(WHITE) ? WHITE : BLACK;
+        PieceType   pt = pos.castling_king_piece(c);
+        if (pt == KING)
+            pt = pos.king_type();
+        if ((moves_bb(c, pt, from, 0) | moves_bb<true>(c, pt, from, 0)) & to)
             to = to_sq(m);
     }
 
@@ -1121,15 +1155,24 @@ Move UCI::to_move(const Position& pos, string& str) {
         if (str[4] == '=')
             // shogi moves refraining from promotion might use equals sign
             str.pop_back();
-        else
+        else if (str != "O-O-O")
             // Junior could send promotion piece in uppercase
             str[4] = char(tolower(str[4]));
     }
 
     for (const auto& m : MoveList<LEGAL>(pos))
+    {
+        // Formatting all of the many moves in walling variants would be slow
+        if (pos.walling() && CurrentProtocol != XBOARD && !is_pass(m)
+            && str.find(UCI::square(pos, gating_square(m))) == string::npos)
+            continue;
+
         if (str == UCI::move(pos, m)
-            || (is_pass(m) && str == UCI::square(pos, from_sq(m)) + UCI::square(pos, to_sq(m))))
+            // Also accept castling as king takes rook
+            || ((is_pass(m) || is_xboard_castling(pos, m))
+                && str == UCI::square(pos, from_sq(m)) + UCI::square(pos, to_sq(m))))
             return m;
+    }
 
     return Move::none();
 }

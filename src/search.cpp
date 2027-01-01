@@ -249,29 +249,36 @@ void Search::Worker::start_searching() {
     tt.new_search();
     main_manager()->updates.onStart();
 
-    bool uciPvSent = false;
+    bool  uciPvSent           = false;
+    bool  claimAfterPonderhit = false;
+    Value gameResult          = VALUE_NONE;
+
+    auto claim_result = [&]() {
+        Value whiteResult = rootPos.side_to_move() == BLACK ? -gameResult : gameResult;
+        sync_cout << (gameResult == VALUE_DRAW    ? "1/2-1/2 {Draw}"
+                      : whiteResult == VALUE_MATE ? "1-0 {White wins}"
+                                                  : "0-1 {Black wins}")
+                  << sync_endl;
+    };
 
     if (rootMoves.empty() || (CurrentProtocol == XBOARD && rootPos.is_optional_game_end()))
     {
         rootMoves.emplace_back(Move::none());
         Value variantResult;
-        Value result = rootPos.is_game_end(variantResult) ? variantResult
-                     : rootPos.checkers()                 ? rootPos.checkmate_value()
-                                                          : rootPos.stalemate_value();
+        gameResult = rootPos.is_game_end(variantResult) ? variantResult
+                   : rootPos.checkers()                 ? rootPos.checkmate_value()
+                                                        : rootPos.stalemate_value();
         if (CurrentProtocol == XBOARD)
         {
             // rotate MOVE_NONE to front (for optional game end)
             std::rotate(rootMoves.rbegin(), rootMoves.rbegin() + 1, rootMoves.rend());
-            // do not claim when pondering
-            if (!main_manager()->ponder)
-                sync_cout << (result == VALUE_DRAW ? "1/2-1/2 {Draw}"
-                              : (rootPos.side_to_move() == BLACK ? -result : result) == VALUE_MATE
-                                ? "1-0 {White wins}"
-                                : "0-1 {Black wins}")
-                          << sync_endl;
+            // do not claim when pondering, but only after a ponderhit
+            claimAfterPonderhit = main_manager()->ponder;
+            if (!claimAfterPonderhit)
+                claim_result();
         }
         else
-            main_manager()->updates.onUpdateNoMoves({0, result});
+            main_manager()->updates.onUpdateNoMoves({0, gameResult});
     }
     else
     {
@@ -296,6 +303,10 @@ void Search::Worker::start_searching() {
     // until the GUI sends one of those commands.
     while (!threads.stop && (main_manager()->ponder || limits.infinite))
     {}
+
+    // The opponent played the expected move and it ended the game
+    if (claimAfterPonderhit && !main_manager()->ponder)
+        claim_result();
 
     // Stop the threads if not already stopped (also raise the stop if "ponderhit"
     // just reset threads.ponder).
@@ -961,6 +972,12 @@ void Search::Worker::clear() {
         reductions[i] = int(2872 / 128.0 * std::log(i));
 
     refreshTable.clear(networks[numaAccessToken]);
+
+    // Entries of the classical evaluation caches are not always a pure function
+    // of their key (e.g. the pawn key does not contain walls), so reset them
+    // as well to keep searches after ucinewgame reproducible.
+    pawnsTable.clear();
+    materialTable.clear();
 }
 
 
@@ -1256,9 +1273,10 @@ Value Search::Worker::search(
 
     // Step 9. Futility pruning: child node
     // The depth condition is important for mate finding. It should NOT be tuned.
-    // Blast variants keep the shallow pre-merge depth limit (9 - 3)
-    if (!ss->ttPv && depth < (seekMate || pos.blast_on_capture() ? 6 : 19) && eval >= beta
-        && (!ttData.move || ttCapture) && !is_loss(beta) && !is_win(eval))
+    // Use a lower limit if single moves can change the material a lot
+    if (!ss->ttPv
+        && depth < (seekMate || pos.blast_on_capture() || pos.flip_enclosed_pieces() ? 6 : 19)
+        && eval >= beta && (!ttData.move || ttCapture) && !is_loss(beta) && !is_win(eval))
     {
         Value futilityMargin = futility_margin(depth, !ss->ttHit, improving, opponentWorsening)
                                * (1 + pos.check_counting() + 2 * pos.must_capture()
@@ -1392,6 +1410,16 @@ moves_loop:  // When in check, search starts here
     int moveCount         = 0;
     int availableCaptures = -1;  // For the losing chess capture extension, computed on demand
 
+    // The root move list is searched for every move at the root. A RootMove spans more
+    // than a cache line and keeps its PV on the heap, so scan a compact copy instead.
+    usize rootMoveIdx = 0;
+    if constexpr (rootNode)
+    {
+        rootMoveKeys.clear();
+        for (usize i = pvIdx; i < pvLast; ++i)
+            rootMoveKeys.push_back(rootMoves[i].pv[0]);
+    }
+
     // Step 14. Loop through all pseudo-legal moves until no moves remain
     // or a beta cutoff occurs.
     while ((move = mp.next_move()) != Move::none())
@@ -1408,8 +1436,13 @@ moves_loop:  // When in check, search starts here
         // At root obey the "searchmoves" option and skip moves not listed in Root
         // Move List. In MultiPV mode we also skip PV moves that have been already
         // searched and those of lower "TB rank" if we are in a TB root position.
-        if (rootNode && !std::count(rootMoves.begin() + pvIdx, rootMoves.begin() + pvLast, move))
-            continue;
+        if constexpr (rootNode)
+        {
+            const auto it = std::find(rootMoveKeys.begin(), rootMoveKeys.end(), move);
+            if (it == rootMoveKeys.end())
+                continue;
+            rootMoveIdx = pvIdx + usize(it - rootMoveKeys.begin());
+        }
 
         ss->moveCount = ++moveCount;
 
@@ -1562,10 +1595,10 @@ moves_loop:  // When in check, search starts here
                 extension =
                   1 + (value < singularBeta - doubleMargin) + (value < singularBeta - tripleMargin);
 
-                // Multiple extensions blow up the many forcing lines of drop variants.
-                // In walling variants move count pruning leaves few of the many moves
-                // in the excluded search, so singular ttMoves would be triple-extended.
-                if (pos.captures_to_hand() || pos.two_boards() || pos.walling())
+                // Drops are quiet moves, so the margins would triple-extend almost every
+                // singular drop. In walling variants move count pruning leaves few of the
+                // many moves in the excluded search, with the same effect.
+                if (pos.piece_drops() || pos.walling())
                     extension = 1;
 
                 depth++;
@@ -1753,7 +1786,8 @@ moves_loop:  // When in check, search starts here
 
         if (rootNode)
         {
-            RootMove& rm = *std::find(rootMoves.begin(), rootMoves.end(), move);
+            RootMove& rm = rootMoves[rootMoveIdx];
+            assert(rm == move);
 
             rm.effort += nodes - nodeCount;
 
@@ -2006,6 +2040,10 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta,
     ss->inCheck = pos.checkers();
     moveCount   = 0;
 
+    // Check for the available remaining time
+    if (is_mainthread())
+        main_manager()->check_time(*this);
+
     // Used to send selDepth info to GUI (selDepth counts from 1, ply from 0)
     if (PvNode && selDepth < ss->ply + 1)
         selDepth = ss->ply + 1;
@@ -2211,7 +2249,8 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta,
 }
 
 int Search::Worker::reduction(bool i, Depth d, int mn, int delta) const {
-    int reductionScale = reductions[d] * reductions[mn];
+    // Variants with walling rules can have more moves than the table has entries
+    int reductionScale = reductions[d] * reductions[std::min(mn, MAX_MOVES - 1)];
     return reductionScale - delta * 577 / rootDelta + !i * reductionScale * 197 / 512 + 982;
 }
 
@@ -2473,8 +2512,9 @@ void SearchManager::check_time(Search::Worker& worker) {
 
     if (
       // Later we rely on the fact that we can at least use the mainthread previous
-      // root-search score and PV in a multithreaded environment to prove mated-in scores.
-      worker.rootDepth >= 1
+      // root-search score and PV in a multithreaded environment to prove mated-in scores,
+      // so do not stop before the first root move has a score.
+      worker.rootMoves[0].score != -VALUE_INFINITE
       && ((worker.limits.use_time_management() && (elapsed > tm.maximum() || stopOnPonderhit))
           || (worker.limits.movetime && elapsed >= worker.limits.movetime)
           || (worker.limits.nodes && worker.threads.nodes_searched() >= worker.limits.nodes)))

@@ -40,13 +40,14 @@ namespace Stockfish {
 namespace Zobrist {
 
 Key psq[PIECE_NB][SQUARE_NB];
-Key enpassant[FILE_NB];
+Key enpassant[SQUARE_NB];
 Key castling[CASTLING_RIGHT_NB];
 Key side, noPawns;
 Key inHand[PIECE_NB][SQUARE_NB];
 Key checks[COLOR_NB][CHECKS_NB];
 Key wall[SQUARE_NB];
 Key endgame[EG_EVAL_NB];
+Key gates[COLOR_NB][SQUARE_NB];
 
 // Key for the number of pieces of a kind in hand. Negative counts only
 // occur for virtual drops in two-board variants and use the top entries.
@@ -170,8 +171,8 @@ void Position::init() {
             for (Square s = SQ_A1; s <= SQ_MAX; ++s)
                 Zobrist::psq[make_piece(c, pt)][s] = rng.rand<Key>();
 
-    for (File f = FILE_A; f <= FILE_MAX; ++f)
-        Zobrist::enpassant[f] = rng.rand<Key>();
+    for (Square s = SQ_A1; s <= SQ_MAX; ++s)
+        Zobrist::enpassant[s] = rng.rand<Key>();
 
     for (int cr = NO_CASTLING; cr <= ANY_CASTLING; ++cr)
         Zobrist::castling[cr] = rng.rand<Key>();
@@ -193,6 +194,10 @@ void Position::init() {
 
     for (int i = NO_EG_EVAL; i < EG_EVAL_NB; ++i)
         Zobrist::endgame[i] = rng.rand<Key>();
+
+    for (Color c : {WHITE, BLACK})
+        for (Square s = SQ_A1; s <= SQ_MAX; ++s)
+            Zobrist::gates[c][s] = rng.rand<Key>();
 
     // Prepare the cuckoo tables
     std::fill(std::begin(cuckoo), std::end(cuckoo), 0);
@@ -229,6 +234,18 @@ void Position::init() {
 }
 
 Key Position::material_key(EndgameEval e) const { return st->materialKey ^ Zobrist::endgame[e]; }
+
+// Position::hand_key() computes a hash key of the pieces in hand of both sides.
+Key Position::hand_key() const {
+    Key k = 0;
+    for (Color c : {WHITE, BLACK})
+        for (PieceSet ps = piece_types(); ps;)
+        {
+            PieceType pt = pop_lsb(ps);
+            k ^= Zobrist::hand(make_piece(c, pt), pieceCountInHand[c][pt]);
+        }
+    return k;
+}
 
 
 /// Position::set() initializes the position object with the given FEN string.
@@ -373,6 +390,7 @@ Position& Position::set(const Variant*  v,
         // the game instead of KQkq and also X-FEN standard that, in case of Chess960,
         // if an inner rook is associated with the castling right, the castling tag is
         // replaced by the file letter of the involved rook, as for the Shredder-FEN.
+        const bool fileFlags = isChess960 || v->chess960;
         while ((ss >> token) && !isspace(token))
         {
             Square rsq;
@@ -429,7 +447,7 @@ Position& Position::set(const Variant*  v,
                     st->gatesBB[c] |= st->castlingKingSquare[c];
                 // Do not set castling rights for gates unless there are no pieces in hand,
                 // which means that the file is referring to a chess960 castling right.
-                else if (!seirawan_gating() || count_in_hand(c, ALL_PIECES) > 0
+                else if (!fileFlags || !seirawan_gating() || count_in_hand(c, ALL_PIECES) > 0
                          || captures_to_hand())
                     continue;
             }
@@ -441,8 +459,9 @@ Position& Position::set(const Variant*  v,
                 set_castling_right(c, rsq);
         }
 
-        // Set castling rights for 960 gating variants
-        if (gating() && castling_enabled())
+        // Set castling rights for 960 gating variants, where the flags for files
+        // specify both gates and castling rights
+        if (gating() && castling_enabled() && fileFlags)
             for (Color c : {WHITE, BLACK})
                 if ((gates(c) & pieces(castling_king_piece(c))) && !castling_rights(c)
                     && (!seirawan_gating() || count_in_hand(c, ALL_PIECES) > 0
@@ -456,6 +475,12 @@ Position& Position::set(const Variant*  v,
                             set_castling_right(c, s);
                     }
                 }
+
+        // Gates are only kept as long as there are pieces to be gated
+        if (seirawan_gating() && !captures_to_hand())
+            for (Color c : {WHITE, BLACK})
+                if (count_in_hand(c, ALL_PIECES) == 0)
+                    st->gatesBB[c] = 0;
 
         // counting limit
         if (counting_rule() && isdigit(ss.peek()))
@@ -501,9 +526,9 @@ Position& Position::set(const Variant*  v,
     {
         if (ss.peek() == '+')
         {
-            st->checksRemaining[WHITE] = CheckCount(std::max(token - '0', 0));
+            st->checksRemaining[WHITE] = CheckCount(std::clamp(token - '0', 0, CHECKS_NB - 1));
             ss >> token >> token;
-            st->checksRemaining[BLACK] = CheckCount(std::max(token - '0', 0));
+            st->checksRemaining[BLACK] = CheckCount(std::clamp(token - '0', 0, CHECKS_NB - 1));
         }
         else
         {
@@ -564,9 +589,11 @@ Position& Position::set(const Variant*  v,
         if (ss >> token && token == '+')
         {
             ss >> token;
-            st->checksRemaining[WHITE] = CheckCount(std::max(3 - (token - '0'), 0));
+            st->checksRemaining[WHITE] =
+              CheckCount(std::clamp(3 - (token - '0'), 0, CHECKS_NB - 1));
             ss >> token >> token;
-            st->checksRemaining[BLACK] = CheckCount(std::max(3 - (token - '0'), 0));
+            st->checksRemaining[BLACK] =
+              CheckCount(std::clamp(3 - (token - '0'), 0, CHECKS_NB - 1));
         }
     }
 
@@ -728,12 +755,16 @@ void Position::set_state() const {
     }
 
     for (Bitboard b = st->epSquares; b;)
-        st->key ^= Zobrist::enpassant[file_of(pop_lsb(b))];
+        st->key ^= Zobrist::enpassant[pop_lsb(b)];
 
     if (sideToMove == BLACK)
         st->key ^= Zobrist::side;
 
     st->key ^= Zobrist::castling[st->castlingRights];
+
+    for (Color c : {WHITE, BLACK})
+        for (Bitboard b = st->gatesBB[c]; b;)
+            st->key ^= Zobrist::gates[c][pop_lsb(b)];
 
     for (Color c : {WHITE, BLACK})
         for (PieceType pt = PAWN; pt <= KING; ++pt)
@@ -1675,7 +1706,8 @@ bool Position::gives_check(Move m) const {
         && !((var->petrifyOnCaptureTypes & type_of(moved_piece(m))) && capture(m))
         && (board_bb(sideToMove, type_of(moved_piece(m))) & square<KING>(~sideToMove)))
     {
-        PieceType pt = type_of(moved_piece(m));
+        PieceType pt     = type_of(moved_piece(m));
+        PieceType movePt = pt == KING ? king_type() : pt;
         if (pt == JANGGI_CANNON)
         {
             if (attacks_bb(sideToMove, pt, to, occupied)
@@ -1683,9 +1715,9 @@ bool Position::gives_check(Move m) const {
                 & square<KING>(~sideToMove))
                 return true;
         }
-        else if (AttackRiderTypes[pt] & (HOPPING_RIDERS | ASYMMETRICAL_RIDERS))
+        else if (AttackRiderTypes[movePt] & (HOPPING_RIDERS | ASYMMETRICAL_RIDERS))
         {
-            if (attacks_bb(sideToMove, pt, to, occupied) & square<KING>(~sideToMove))
+            if (attacks_bb(sideToMove, movePt, to, occupied) & square<KING>(~sideToMove))
                 return true;
         }
         else if (check_squares(pt) & to)
@@ -1845,8 +1877,11 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck, DirtyPiece& dp
     assert(type_of(captured) != KING);
 
     if (check_counting() && givesCheck)
-        k ^= Zobrist::checks[us][st->checksRemaining[us]]
-           ^ Zobrist::checks[us][--(st->checksRemaining[us])];
+    {
+        k ^= Zobrist::checks[us][st->checksRemaining[us]];
+        --st->checksRemaining[us];
+        k ^= Zobrist::checks[us][st->checksRemaining[us]];
+    }
 
     if (type_of(m) == CASTLING)
     {
@@ -1961,7 +1996,7 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck, DirtyPiece& dp
 
     // Reset en passant squares
     while (st->epSquares)
-        k ^= Zobrist::enpassant[file_of(pop_lsb(st->epSquares))];
+        k ^= Zobrist::enpassant[pop_lsb(st->epSquares)];
 
     // Update castling rights if needed
     if (type_of(m) != DROP && !is_pass(m) && st->castlingRights
@@ -2133,7 +2168,7 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck, DirtyPiece& dp
                 && !(walling() && gating_square(m) == to - pawn_push(us)))
             {
                 st->epSquares |= to - pawn_push(us);
-                k ^= Zobrist::enpassant[file_of(to)];
+                k ^= Zobrist::enpassant[to - pawn_push(us)];
             }
             if (std::abs(int(to) - int(from)) == 3 * NORTH
                 && (var->enPassantRegion[them] & (to - 2 * pawn_push(us)))
@@ -2142,7 +2177,7 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck, DirtyPiece& dp
                 && !(walling() && gating_square(m) == to - 2 * pawn_push(us)))
             {
                 st->epSquares |= to - 2 * pawn_push(us);
-                k ^= Zobrist::enpassant[file_of(to)];
+                k ^= Zobrist::enpassant[to - 2 * pawn_push(us)];
             }
         }
 
@@ -2213,7 +2248,7 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck, DirtyPiece& dp
         assert(type_of(pc) != PAWN);
         st->epSquares = between_bb(from, to) & var->enPassantRegion[them];
         for (Bitboard b = st->epSquares; b;)
-            k ^= Zobrist::enpassant[file_of(pop_lsb(b))];
+            k ^= Zobrist::enpassant[pop_lsb(b)];
     }
 
 
@@ -2269,6 +2304,11 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck, DirtyPiece& dp
         && (square<KING>(them) & gates(them) & attacks_bb<ROOK>(to)))
         st->gatesBB[them] ^= square<KING>(them);
 
+    // Update the hash key for removed gates
+    if (gating())
+        for (Color c : {WHITE, BLACK})
+            for (Bitboard b = st->gatesBB[c] ^ st->previous->gatesBB[c]; b;)
+                k ^= Zobrist::gates[c][pop_lsb(b)];
 
     // Remove the blast pieces
     if (captured && (blast_on_capture() || var->petrifyOnCaptureTypes))
@@ -2634,17 +2674,17 @@ void Position::do_null_move(StateInfo& newSt, TranspositionTable& tt) {
     st             = &newSt;
 
     while (st->epSquares)
-        st->key ^= Zobrist::enpassant[file_of(pop_lsb(st->epSquares))];
+        st->key ^= Zobrist::enpassant[pop_lsb(st->epSquares)];
 
     st->key ^= Zobrist::side;
     ++st->rule50;
+    st->pass = false;
     prefetch(tt.first_entry(key()));
 
     st->pliesFromNull = 0;
 
     st->capturedPiece = NO_PIECE;
     st->move          = Move::null();
-    st->pass          = false;
 
     sideToMove = ~sideToMove;
 
@@ -2676,6 +2716,9 @@ Key Position::key_after(Move m) const {
     Piece  pc       = moved_piece(m);
     Piece  captured = piece_on(to);
     Key    k        = st->key ^ Zobrist::side;
+
+    if (is_pass(m) && !var->wallOrMove)
+        return adjust_key50<true>(k ^ PassKey);
 
     if (captured)
     {
@@ -3204,11 +3247,13 @@ bool Position::is_immediate_game_end(Value& result, int ply) const {
     }
 
     // nCheck
-    if (check_counting() && checks_remaining(~sideToMove) == 0)
-    {
-        result = mated_in(ply);
-        return true;
-    }
+    if (check_counting())
+        for (Color c : {~sideToMove, sideToMove})
+            if (checks_remaining(c) == 0)
+            {
+                result = c == sideToMove ? mate_in(ply) : mated_in(ply);
+                return true;
+            }
 
     //Calculate eligible pieces for connection once.
     Bitboard connectPieces = 0;

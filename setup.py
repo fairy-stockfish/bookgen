@@ -12,7 +12,7 @@ if platform.python_compiler().startswith("MSC"):
 else:
     args = ["-std=c++17", "-flto", "-Wno-date-time"]
 
-args.extend(["-DLARGEBOARDS", "-DPRECOMPUTED_MAGICS", "-DNNUE_EMBEDDING_OFF", "-DNO_THREADS"])
+args.extend(["-DLARGEBOARDS", "-DNNUE_EMBEDDING_OFF", "-DNO_THREADS"])
 
 if "64bit" in platform.architecture():
     args.append("-DIS_64BIT")
@@ -50,7 +50,7 @@ setup(name="pyffish", version="0.0.91",
       license="GPL3",
       classifiers=CLASSIFIERS,
       url="https://github.com/gbtami/Fairy-Stockfish",
-      python_requires=">=2.7,!=3.0.*,!=3.1.*,!=3.2.*,!=3.3.*",
+      python_requires=">=3.7",
       packages=["pyffish"],
       package_data={"pyffish": ["__init__.pyi", "py.typed"]},
       ext_modules=[pyffish_module],

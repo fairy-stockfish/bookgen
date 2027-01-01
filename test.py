@@ -166,12 +166,20 @@ startFen = rnbkqbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBKQBNR w KQkq - 0 1
 pieceDrops = true
 startFen = rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR[Qq] w KQkq - 0 1
 
+[immobilityhopper:shogi]
+customPiece1 = m:fpR
+customPiece2 = j:fmRfcpR
+promotedPieceType = p:g m:g j:g s:g b:h r:d
+
 [cannonatomic:atomic]
 cannon = c
 
 [multipawn:chess]
 soldier = s
 pawnTypes = ps
+
+[toomanyranks:chess]
+maxRank = 11
 
 [repetitionloss:chess]
 nFoldValue = loss
@@ -420,6 +428,12 @@ class TestPyffish(unittest.TestCase):
     def test_variants_loaded(self):
         variants = sf.variants()
         self.assertTrue("shogun" in variants)
+        # variants with an unsupported board size are rejected
+        self.assertNotIn("toomanyranks", variants)
+
+    def test_blanks_after_values(self):
+        sf.load_variant_config("[trailingblanks:chess]\nstalemateValue = loss \t\n")
+        self.assertEqual(sf.game_result("trailingblanks", "k7/2Q5/1K6/8/8/8/8/8 b - - 0 1", []), -sf.VALUE_MATE)
 
     def test_set_option(self):
         result = sf.set_option("UCI_Variant", "capablanca")
@@ -450,7 +464,6 @@ class TestPyffish(unittest.TestCase):
         self.assertEqual(result, SHOGUN)
 
     def test_unknown_variant(self):
-        # unknown variant names used to crash with a segmentation fault
         variant = "nonexistentvariant"
         calls = [
             lambda: sf.start_fen(variant),
@@ -594,6 +607,20 @@ class TestPyffish(unittest.TestCase):
         self.assertEqual(['d4c2', 'd4f3', 'd4b5', 'd4e6'], result)
 
 
+    def test_immobility_illegal_hopper(self):
+        # A pure hopper needs a hurdle and can never move to an adjacent square, so under
+        # immobilityIllegal it can be dropped on the third last rank, but not on the second
+        # last rank. A piece with an additional slider move (fmRfcpR) can be dropped on both.
+        fen = "4k4/9/9/9/9/9/9/9/4K4[MJ] w - - 0 1"
+        moves = sf.legal_moves("immobilityhopper", fen, [])
+        self.assertIn("M@a7", moves)
+        self.assertNotIn("M@a8", moves)
+        self.assertNotIn("M@a9", moves)
+        self.assertIn("J@a7", moves)
+        self.assertIn("J@a8", moves)
+        self.assertNotIn("J@a9", moves)
+
+
     def test_castling(self):
         legals = ['f5f4', 'a7a6', 'b7b6', 'c7c6', 'd7d6', 'e7e6', 'i7i6', 'j7j6', 'a7a5', 'b7b5', 'c7c5', 'e7e5', 'i7i5', 'j7j5', 'b8a6', 'b8c6', 'h6g4', 'h6i4', 'h6j5', 'h6f7', 'h6g8', 'h6i8', 'd5a2', 'd5b3', 'd5f3', 'd5c4', 'd5e4', 'd5c6', 'd5e6', 'd5f7', 'd5g8', 'j8g8', 'j8h8', 'j8i8', 'e8f7', 'c8b6', 'c8d6', 'g6g2', 'g6g3', 'g6f4', 'g6g4', 'g6h4', 'g6e5', 'g6g5', 'g6i5', 'g6a6', 'g6b6', 'g6c6', 'g6d6', 'g6e6', 'g6f6', 'g6h8', 'f8f7', 'f8g8', 'f8i8']
         moves = ['b2b4', 'f7f5', 'c2c3', 'g8d5', 'a2a4', 'h8g6', 'f2f3', 'i8h6', 'h2h3']
@@ -674,6 +701,18 @@ class TestPyffish(unittest.TestCase):
         for square in ("b1", "c1", "d1", "e1", "f1", "g1"):
             self.assertIn(f"a1a1,a1{square}", moves)
         self.assertEqual(len(moves), 8)
+
+    def test_walling_region(self):
+        sf.load_variant_config("[wallregion:duck]\nwallingRegion = a5\nwallingRegionWhite = a3\n")
+        for color, square in (("w", "a3"), ("b", "a5")):
+            fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR {} KQkq - 0 1".format(color)
+            self.assertEqual({move[-2:] for move in sf.legal_moves("wallregion", fen, [])}, {square})
+
+    def test_enclosing_drop_with_wall(self):
+        # A wall interrupts the line of enclosed pieces
+        fen = "8/8/8/3pp3/3pp3/8/8/P{}p5[PPPPpppp] w 0 1"
+        self.assertEqual(sf.legal_moves("flipello", fen.format("p"), []), ["P@d1"])
+        self.assertEqual(sf.legal_moves("flipello", fen.format("*"), []), ["a1a1"])
 
     def test_get_fen(self):
         result = sf.get_fen("chess", CHESS, [])
@@ -924,6 +963,19 @@ class TestPyffish(unittest.TestCase):
         moves = ["a1a8"]
         result = sf.get_fen("cambodian", fen, moves, False, False, True)
         self.assertEqual(result, "Rnsmksnr/8/1ppppppp/8/8/1PPPPPPP/8/1NSKMSNR b DEd - 0 1")
+
+    def test_pass(self):
+        # A pass is reversible, even if it is notated as a move of a pawn
+        sf.load_variant_config("[passpawn:giveaway]\npassOnStalemate = true\n")
+        fen = "8/8/8/8/8/7p/7P/r7 w - - 10 20"
+        self.assertEqual(sf.get_fen("passpawn", fen, ["h2h2"]), "8/8/8/8/8/7p/7P/r7 b - - 11 20")
+
+        # A promoted piece keeps its original type
+        sf.load_variant_config("[passpromoted:minishogi]\nking = -\ncommoner = k\nextinctionValue = loss\n"
+                               "extinctionPieceTypes = k\npass = true\n")
+        fen = "4k/5/5/5/+rK3[] b - - 0 1"
+        self.assertEqual(sf.get_fen("passpromoted", fen, ["a1a1"]), "4k/5/5/5/+rK3[] w - - 1 2")
+        self.assertEqual(sf.get_fen("passpromoted", fen, ["a1a1", "b1a1"]), "4k/5/5/5/K4[R] b - - 0 2")
 
     def test_get_san(self):
         fen = "4k3/8/3R4/8/1R3R2/8/3R4/4K3 w - - 0 1"
@@ -1401,6 +1453,32 @@ class TestPyffish(unittest.TestCase):
         self._check_immediate_game_end("dobutsu", "1L1/1g1/1G1/1l1[] w - - 0 1", ["b2b3"], True, sf.VALUE_DRAW)
         self._check_immediate_game_end("dobutsu", "1L1/1g1/1G1/1l1[] w - - 0 1", ["b4b3"], False)
 
+    def test_connection(self):
+        config = ("[{}]\nmaxRank = 5\nmaxFile = 5\nimmobile = p\npieceDrops = true\n"
+                  "startFen = 5/5/5/5/5[PPpp] w - - 0 1\n{}\n")
+        sf.load_variant_config(config.format("connectregions", "connectRegion1White = a*\nconnectRegion2White = e*\n"
+                                             "connectRegion1Black = *1\nconnectRegion2Black = *5\n"
+                                             "connectDiagonal = false"))
+        # The path between the regions can go in all directions
+        for board, color, connected in (
+            ("5/PPP2/2P2/2PPP/5", "b", True),
+            ("5/2PPP/2P2/PPP2/5", "b", True),
+            ("PPP2/P1P2/2P1P/2PPP/5", "b", True),
+            ("5/PPP2/3P1/2PPP/5", "b", False),
+            ("1p3/1p3/1ppp1/3p1/3p1", "w", True),
+            ("3p1/3p1/1ppp1/1p3/1p3", "w", True),
+            ("3p1/3p1/2p2/1p3/1p3", "w", False),
+        ):
+            self._check_immediate_game_end("connectregions", "{}[PPpp] {} - - 0 1".format(board, color), [],
+                                           connected, -sf.VALUE_MATE if connected else None)
+
+        # By default and with * all pieces count
+        sf.load_variant_config(config.format("connectdefault", "connectN = 3"))
+        sf.load_variant_config(config.format("connectall", "connectN = 3\nconnectPieceTypes = *"))
+        for variant in ("connectdefault", "connectall"):
+            self._check_immediate_game_end(variant, "5/5/5/5/PPP2[PPpp] b - - 0 1", [], True, -sf.VALUE_MATE)
+            self._check_immediate_game_end(variant, "5/5/5/5/PP3[PPpp] b - - 0 1", [], False)
+
     def _check_optional_game_end(self, variant, fen, moves, game_end, game_result=None):
         with self.subTest(variant=variant, fen=fen, game_end=game_end, game_result=game_result):
             result = sf.is_optional_game_end(variant, fen, moves)
@@ -1503,7 +1581,6 @@ class TestPyffish(unittest.TestCase):
                 self.assertEqual(sf.validate_fen(fen, variant), sf.FEN_OK)
 
     def test_validate_fen_out_of_bounds(self):
-        # inputs that used to access memory outside of the board
         cases = (
             # empty squares overshooting the rank
             ("shogi", "lnsgkgsnl/1r5b14ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL[-] w 0 1", -8),

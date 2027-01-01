@@ -24,6 +24,8 @@
 #include <memory>  // For std::unique_ptr
 #include <string>
 #include <functional>
+#include <utility>
+#include <vector>
 
 #include "bitboard.h"
 #include "evaluate.h"
@@ -324,7 +326,7 @@ class Position {
     Key key() const;
     Key key_after(Move m) const;
     Key material_key(EndgameEval e = EG_EVAL_CHESS) const;
-    Key hand_key() const;
+    Key hand_count_key() const;
     Key pawn_key() const;
     Key history_pawn_key() const;
     Key minor_piece_key() const;
@@ -353,7 +355,6 @@ class Position {
     int             counting_ply(int countStarted) const;
     int             rule50_count() const;
     Score           psq_score() const;
-    Value           psq_eg_stm() const;
     Value           non_pawn_material(Color c) const;
     Value           non_pawn_material() const;
     Bitboard        fog_area() const;
@@ -365,19 +366,25 @@ class Position {
     // Used by NNUE
     StateInfo* state() const;
 
+    // Used to set up the root position of a search
+    void copy_key_history(const Position& pos);
+
     void put_piece(Piece pc, Square s, bool isPromoted = false, Piece unpromotedPc = NO_PIECE);
 
     void update_piece_keys(Piece pc, Square s) const;
     void remove_piece(Square s);
 
    private:
+    Position& operator=(Position&&) = default;
+
     // Initialization helpers (used while setting up a position)
     void set_castling_right(Color c, Square rfrom);
     void set_state() const;
     void set_check_info() const;
 
     // Other helpers
-    void move_piece(Square from, Square to);
+    const StateInfo* previous_state(int plies) const;
+    void             move_piece(Square from, Square to);
     template<bool Do>
     void do_castling(Color             us,
                      Square            from,
@@ -415,6 +422,10 @@ class Position {
     void            drop_piece(Piece pc_hand, Piece pc_drop, Square s);
     void            undrop_piece(Piece pc_hand, Square s);
     Bitboard        find_drop_region(Direction dir, Square s, Bitboard occupied) const;
+
+    // Keys of the current position (last) and of at least pliesFromNull previous ones.
+    // Repetitions are searched here, since the states are scattered over the memory.
+    std::vector<Key> keyHistory;
 };
 
 std::ostream& operator<<(std::ostream& os, const Position& pos);
@@ -738,18 +749,20 @@ inline Bitboard Position::drop_region(Color c, PieceType pt) const {
             // Filter out squares where the drop does not enclose at least one opponent's piece
             if (enclosing_drop() == REVERSI)
             {
-                Bitboard theirs = pieces(~c);
-                b &= shift<NORTH>(theirs) | shift<SOUTH>(theirs) | shift<NORTH_EAST>(theirs)
-                   | shift<SOUTH_WEST>(theirs) | shift<EAST>(theirs) | shift<WEST>(theirs)
-                   | shift<SOUTH_EAST>(theirs) | shift<NORTH_WEST>(theirs);
-                Bitboard b2 = b;
-                while (b2)
+                // Follow the lines of their pieces that start next to one of our pieces
+                Bitboard enclosing = 0;
+                for (Direction d :
+                     {NORTH, SOUTH, EAST, WEST, NORTH_EAST, NORTH_WEST, SOUTH_EAST, SOUTH_WEST})
                 {
-                    Square s = pop_lsb(b2);
-                    if (!(attacks_bb(c, QUEEN, s, board_bb() & ~pieces(~c))
-                          & ~PseudoAttacks[c][KING][s] & pieces(c)))
-                        b ^= s;
+                    Bitboard line = shift(d, pieces(c)) & pieces(~c);
+                    while (line)
+                    {
+                        line = shift(d, line);
+                        enclosing |= line;
+                        line &= pieces(~c);
+                    }
                 }
+                b &= enclosing;
             }
             else if (enclosing_drop() == SNORT)
             {
@@ -783,7 +796,7 @@ inline Bitboard Position::drop_region(Color c, PieceType pt) const {
                 {
                     if (!(occupied & make_square(f, max_rank())))
                     {
-                        b |= lsb(candidates & file_bb(f));
+                        b |= msb(candidates & file_bb(f));
                     }
                 }
                 candidates = (shift<EAST>(occupied) | file_bb(FILE_A)) & ~occupied;
@@ -791,7 +804,7 @@ inline Bitboard Position::drop_region(Color c, PieceType pt) const {
                 {
                     if (!(occupied & make_square(max_file(), r)))
                     {
-                        b |= lsb(candidates & rank_bb(r));
+                        b |= msb(candidates & rank_bb(r));
                     }
                 }
             }
@@ -1379,8 +1392,6 @@ inline Key Position::history_pawn_key() const { return st->pawnKey ^ st->lowPiec
 
 inline Score Position::psq_score() const { return psq; }
 
-inline Value Position::psq_eg_stm() const { return (sideToMove == WHITE ? 1 : -1) * eg_value(psq); }
-
 inline Key Position::minor_piece_key() const { return st->minorPieceKey; }
 
 inline Key Position::non_pawn_key(Color c) const { return st->nonPawnKey[c]; }
@@ -1536,8 +1547,7 @@ inline void Position::move_piece(Square from, Square to) {
     psq += PSQT::psq[pc][to] - PSQT::psq[pc][from];
     if (is_promoted(from))
         promotedPieces ^= fromTo;
-    unpromotedBoard[to]   = unpromotedBoard[from];
-    unpromotedBoard[from] = NO_PIECE;
+    std::swap(unpromotedBoard[from], unpromotedBoard[to]);
     update_piece_keys(pc, from);
     update_piece_keys(pc, to);
 }
@@ -1545,6 +1555,14 @@ inline void Position::move_piece(Square from, Square to) {
 inline void Position::do_move(Move m, StateInfo& newSt) { do_move(m, newSt, gives_check(m)); }
 
 inline StateInfo* Position::state() const { return st; }
+
+// Copies the keys of the previous positions, which a FEN string does not contain, from
+// the same position with a history. The reserved space avoids allocations in the search.
+inline void Position::copy_key_history(const Position& pos) {
+    assert(pos.st->key == st->key);
+    keyHistory.reserve(pos.keyHistory.size() + MAX_PLY);
+    keyHistory = pos.keyHistory;
+}
 
 // Variant-specific
 

@@ -235,15 +235,15 @@ void Position::init() {
 
 Key Position::material_key(EndgameEval e) const { return st->materialKey ^ Zobrist::endgame[e]; }
 
-// Position::hand_key() computes a hash key of the pieces in hand of both sides.
-Key Position::hand_key() const {
+// Position::hand_count_key() computes a hash key of the number of pieces of each type
+// in hand, regardless of the side that holds them.
+Key Position::hand_count_key() const {
     Key k = 0;
-    for (Color c : {WHITE, BLACK})
-        for (PieceSet ps = piece_types(); ps;)
-        {
-            PieceType pt = pop_lsb(ps);
-            k ^= Zobrist::hand(make_piece(c, pt), pieceCountInHand[c][pt]);
-        }
+    for (PieceSet ps = piece_types(); ps;)
+    {
+        PieceType pt = pop_lsb(ps);
+        k += Zobrist::inHand[make_piece(WHITE, pt)][1] * Key(count_in_hand(pt));
+    }
     return k;
 }
 
@@ -297,7 +297,7 @@ Position& Position::set(const Variant*  v,
     size_t             idx;
     std::istringstream ss(fenStr);
 
-    std::memset(this, 0, sizeof(Position));
+    *this = Position();  // Reset all members to zero
     std::memset(si, 0, sizeof(StateInfo));
     st = si;
 
@@ -601,6 +601,7 @@ Position& Position::set(const Variant*  v,
     tsumeMode  = Options["TsumeMode"];
     thisThread = th;
     set_state();
+    keyHistory.assign(1, st->key);
 
     assert(pos_is_ok());
 
@@ -641,9 +642,21 @@ void Position::set_check_info() const {
 
     // For unused piece types, the check squares are left uninitialized
     st->nonSlidingRiders = 0;
+    // Without special riders and restricted mobility a single set of queen attacks
+    // is sufficient to determine the check squares of all piece types
+    const bool     simpleAttacks = (var->fastAttacks || var->fastAttacks2) && ksq != SQ_NONE;
+    const Bitboard queenAttacks  = simpleAttacks ? attacks_bb<QUEEN>(ksq, pieces()) : Bitboard(0);
     for (PieceSet ps = piece_types(); ps;)
     {
-        PieceType pt     = pop_lsb(ps);
+        PieceType pt = pop_lsb(ps);
+        if (simpleAttacks)
+        {
+            st->checkSquares[pt] = LeaperAttacks[~sideToMove][pt][ksq]
+                                 | (PseudoAttacks[~sideToMove][pt][ksq] & queenAttacks);
+            assert(st->checkSquares[pt] == attacks_bb(~sideToMove, pt, ksq, pieces()));
+            assert(!(AttackRiderTypes[pt] & NON_SLIDING_RIDERS));
+            continue;
+        }
         PieceType movePt = pt == KING ? king_type() : pt;
         // Pieces can not give check to a king outside of their mobility region
         st->checkSquares[pt] = ksq != SQ_NONE && (board_bb(sideToMove, pt) & ksq)
@@ -680,9 +693,6 @@ void Position::set_check_info() const {
 }
 
 
-// Computes the hash keys of the position, and other
-// data that once computed is updated incrementally as moves are made.
-// The function is only used when a new position is set up
 // Toggles the piece in the keys used by the correction histories. Called
 // whenever a piece is put on, removed from or moved on the board, so that
 // the keys stay consistent for all variant-specific move types as well.
@@ -715,6 +725,9 @@ void Position::update_piece_keys(Piece pc, Square s) const {
 }
 
 
+// Computes the hash keys of the position, and other
+// data that once computed is updated incrementally as moves are made.
+// The function is only used when a new position is set up
 void Position::set_state() const {
 
     st->key = st->materialKey = 0;
@@ -1178,27 +1191,27 @@ Position::attackers_to(Square s, Bitboard occupied, Color c, Bitboard janggiCann
     Bitboard b = 0;
     for (PieceSet ps = piece_types(); ps;)
     {
-        PieceType pt = pop_lsb(ps);
-        if (board_bb(c, pt) & s)
+        PieceType pt         = pop_lsb(ps);
+        PieceType move_pt    = pt == KING ? king_type() : pt;
+        Bitboard  candidates = PseudoAttacks[~c][move_pt][s] & pieces(c, pt);
+        // Only look up the attacks if there is a piece in reach
+        if (candidates && (board_bb(c, pt) & s))
         {
-            PieceType move_pt = pt == KING ? king_type() : pt;
             // Consider asymmetrical moves (e.g., horse)
             if (AttackRiderTypes[move_pt] & ASYMMETRICAL_RIDERS)
             {
-                Bitboard asymmetricals = PseudoAttacks[~c][move_pt][s] & pieces(c, pt);
-                while (asymmetricals)
+                while (candidates)
                 {
-                    Square s2 = pop_lsb(asymmetricals);
+                    Square s2 = pop_lsb(candidates);
                     if (attacks_bb(c, move_pt, s2, occupied) & s)
                         b |= s2;
                 }
             }
             else if (pt == JANGGI_CANNON)
-                b |= attacks_bb(~c, move_pt, s, occupied)
-                   & attacks_bb(~c, move_pt, s, occupied & ~janggiCannons)
-                   & pieces(c, JANGGI_CANNON);
+                b |= candidates & attacks_bb(~c, move_pt, s, occupied)
+                   & attacks_bb(~c, move_pt, s, occupied & ~janggiCannons);
             else
-                b |= attacks_bb(~c, move_pt, s, occupied) & pieces(c, pt);
+                b |= candidates & attacks_bb(~c, move_pt, s, occupied);
         }
     }
 
@@ -1693,6 +1706,13 @@ bool Position::gives_check(Move m) const {
     if (!count<KING>(~sideToMove))
         return false;
 
+    // Without special pieces and rules there are only direct and discovered checks
+    if (var->fastChecks && (type_of(m) == NORMAL || type_of(m) == DROP) && !is_gating(m))
+        return (check_squares(type_of(moved_piece(m))) & to)
+            || (type_of(m) == NORMAL && (blockers_for_king(~sideToMove) & from)
+                && (attackers_to(square<KING>(~sideToMove), (pieces() ^ from) | to, sideToMove)
+                    & ~square_bb(from)));
+
     Bitboard occupied      = (type_of(m) != DROP ? pieces() ^ from : pieces()) | to;
     Bitboard janggiCannons = pieces(JANGGI_CANNON);
     if (type_of(moved_piece(m)) == JANGGI_CANNON)
@@ -1989,7 +2009,7 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck, DirtyPiece& dp
         // - irreversible pawn/piece promotions
         // - irreversible pawn moves
         if (type_of(m) == PROMOTION || (type_of(m) == PIECE_PROMOTION && !piece_demotion())
-            || ((var->nMoveRuleTypes[us] & type_of(pc))
+            || (from != to && (var->nMoveRuleTypes[us] & type_of(pc))
                 && !(PseudoMoves[0][us][type_of(pc)][to] & from)))
             st->rule50 = 0;
     }
@@ -2008,7 +2028,7 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck, DirtyPiece& dp
         // Remove castling rights from opponent on the same side if oppositeCastling
         if ((var->oppositeCastling) && (type_of(m) == CASTLING))
         {
-            bool kingSide = to > from;
+            bool kingSide = to_sq(m) > from;
             st->castlingRights &= ~(~us & (kingSide ? KING_SIDE : QUEEN_SIDE));
         }
         k ^= Zobrist::castling[st->castlingRights];
@@ -2405,7 +2425,7 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck, DirtyPiece& dp
 
     // Add gated wall square
     // if wallOrMove, only actually place the wall if they gave up their move
-    if (walling() && (!var->wallOrMove || (from == to)))
+    if (walling() && (!var->wallOrMove || (from == to_sq(m))))
     {
         // Reset wall squares for duck walling
         if (walling_rule() == DUCK)
@@ -2428,6 +2448,7 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck, DirtyPiece& dp
 
     // Update the key with the final value
     st->key = k;
+    keyHistory.push_back(k);
     // Calculate checkers bitboard (if move gives check)
     st->checkersBB = givesCheck ? attackers_to(square<KING>(them), us) & pieces(us) : Bitboard(0);
     assert(givesCheck == bool(st->checkersBB));
@@ -2464,16 +2485,13 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck, DirtyPiece& dp
     int end = captures_to_hand() ? st->pliesFromNull : std::min(st->rule50, st->pliesFromNull);
     if (end >= 4)
     {
-        StateInfo* stp = st->previous->previous;
+        const Key* keys = &keyHistory.back();
         for (int i = 4; i <= end; i += 2)
-        {
-            stp = stp->previous->previous;
-            if (stp->key == st->key)
+            if (keys[-i] == k)
             {
-                st->repetition = stp->repetition ? -i : i;
+                st->repetition = previous_state(i)->repetition ? -i : i;
                 break;
             }
-        }
     }
 
     assert(pos_is_ok());
@@ -2535,9 +2553,7 @@ void Position::undo_move(Move m) {
     {
         Piece gating_piece = make_piece(us, gating_type(m));
         remove_piece(gating_square(m));
-        board[gating_square(m)] = NO_PIECE;
         add_to_hand(gating_piece);
-        st->gatesBB[us] |= gating_square(m);
     }
 
     if (type_of(m) == PROMOTION)
@@ -2618,6 +2634,7 @@ void Position::undo_move(Move m) {
 
     // Finally point our state pointer back to the previous state
     st = st->previous;
+    keyHistory.pop_back();
     --gamePly;
 
     assert(pos_is_ok());
@@ -2677,6 +2694,7 @@ void Position::do_null_move(StateInfo& newSt, TranspositionTable& tt) {
         st->key ^= Zobrist::enpassant[pop_lsb(st->epSquares)];
 
     st->key ^= Zobrist::side;
+    keyHistory.push_back(st->key);
     ++st->rule50;
     st->pass = false;
     prefetch(tt.first_entry(key()));
@@ -2701,7 +2719,8 @@ void Position::undo_null_move() {
 
     assert(!checkers());
 
-    st         = st->previous;
+    st = st->previous;
+    keyHistory.pop_back();
     sideToMove = ~sideToMove;
 }
 
@@ -3293,9 +3312,9 @@ bool Position::is_immediate_game_end(Value& result, int ply) const {
             Bitboard newBitboard = 0;
             for (Direction d : var->connectDirections)
             {
-                newBitboard |=
-                  shift(d, current | newBitboard)
-                  & connectPieces;  // the "| newBitboard" here probably saves a few loops
+                // the "| newBitboard" here probably saves a few loops
+                Bitboard b = current | newBitboard;
+                newBitboard |= (shift(d, b) | shift(-d, b)) & connectPieces;
             }
 
             if (newBitboard & target)
@@ -3539,6 +3558,15 @@ Bitboard Position::chased() const {
     return b;
 }
 
+// Returns the state the given number of plies ago
+const StateInfo* Position::previous_state(int plies) const {
+    const StateInfo* stp = st;
+    while (plies--)
+        stp = stp->previous;
+    return stp;
+}
+
+
 // Tests whether there has been at least one repetition
 // of positions since the last capture or pawn move.
 bool Position::has_repeated() const {
@@ -3572,20 +3600,18 @@ bool Position::upcoming_repetition(int ply) const {
         || var->materialCounting || var->moveRepetitionIllegal || walling_rule() == DUCK)
         return false;
 
-    Key        originalKey = st->key;
-    StateInfo* stp         = st->previous;
-    Key        other       = originalKey ^ stp->key ^ Zobrist::side;
+    const Key* keys        = &keyHistory.back();
+    Key        originalKey = keys[0];
+    Key        other       = originalKey ^ keys[-1] ^ Zobrist::side;
 
     for (int i = 3; i <= end; i += 2)
     {
-        stp = stp->previous;
-        other ^= stp->key ^ stp->previous->key ^ Zobrist::side;
-        stp = stp->previous;
+        other ^= keys[1 - i] ^ keys[-i] ^ Zobrist::side;
 
         if (other != 0)
             continue;
 
-        Key moveKey = originalKey ^ stp->key;
+        Key moveKey = originalKey ^ keys[-i];
         if ((j = H1(moveKey), cuckoo[j] == moveKey) || (j = H2(moveKey), cuckoo[j] == moveKey))
         {
             Move   move = cuckooMove[j];
@@ -3599,7 +3625,7 @@ bool Position::upcoming_repetition(int ply) const {
 
                 // For nodes before or at the root, check that the move is a
                 // repetition rather than a move to the current position.
-                if (stp->repetition)
+                if (previous_state(i)->repetition)
                     return true;
             }
         }
@@ -3735,8 +3761,15 @@ bool Position::pos_is_ok() const {
         || (ep_squares() & ~(var->enPassantRegion[WHITE] | var->enPassantRegion[BLACK])))
         assert(0 && "pos_is_ok: Default");
 
+    if (keyHistory.back() != st->key || int(keyHistory.size()) <= st->pliesFromNull)
+        assert(0 && "pos_is_ok: Key history");
+
     if (Fast)
         return true;
+
+    for (int i = 0; i <= st->pliesFromNull; ++i)
+        if (keyHistory.end()[-1 - i] != previous_state(i)->key)
+            assert(0 && "pos_is_ok: Key history");
 
     if (pieceCount[make_piece(~sideToMove, KING)]
         && (attackers_to(square<KING>(~sideToMove)) & pieces(sideToMove)))

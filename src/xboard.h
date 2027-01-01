@@ -25,6 +25,7 @@
 #include <sstream>
 #include <string>
 
+#include "boardsizes.h"
 #include "types.h"
 
 namespace Stockfish {
@@ -45,6 +46,8 @@ class StateMachine {
         playColor       = COLOR_NB;
         ponderMove      = MOVE_NONE;
         ponderHighlight = "";
+        ponderClock     = 0;
+        startPly        = 0;
     }
     void              go(Search::LimitsType searchLimits, bool ponder = false);
     void              ponder();
@@ -52,11 +55,13 @@ class StateMachine {
     bool              stop(bool abort = true);
     void              finish();
     void              setboard(std::string fen = "");
+    void              save(BoardSizes::State& state) const;  // for the other board size
+    void              restore(const BoardSizes::State& state);
     void              do_move(Move m);
     void              undo_move();
     std::string       highlight(std::string square);
     void              process_command(std::string token, std::istringstream& is);
-    bool              moveAfterSearch;
+    std::atomic<bool> moveAfterSearch;  // The search is for our move, so not when pondering
     std::atomic<Move> ponderMove;
     std::atomic<int>  ponderThreads{0};  // Running threads of start_pending_ponder()
 
@@ -68,6 +73,8 @@ class StateMachine {
     Search::LimitsType limits;
     Color              playColor;
     std::string        ponderHighlight;
+    TimePoint          ponderClock;  // Our clock at the start of the ponder search
+    int                startPly;     // Ply at the start of the game
 };
 
 extern StateMachine* stateMachine;

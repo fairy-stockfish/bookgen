@@ -83,12 +83,7 @@
 
     #if defined(USE_PEXT)
         #include <immintrin.h>  // Header for _pext_u64() intrinsic
-        #ifdef LARGEBOARDS
-            #define pext(b, m) \
-                (_pext_u64(b, m) ^ (_pext_u64(b >> 64, m >> 64) << popcount((m << 64) >> 64)))
-        #else
-            #define pext(b, m) _pext_u64(b, m)
-        #endif
+        #define pext(b, m) _pext_u64(b, m)
     #else
         #define pext(b, m) 0
     #endif
@@ -535,7 +530,6 @@ enum PieceType {
     CUSTOM_PIECES_ROYAL = CUSTOM_PIECES_END,
     CUSTOM_PIECES_NB    = CUSTOM_PIECES_END - CUSTOM_PIECES + 1,
     FAIRY_PIECES        = QUEEN + 1,
-    FAIRY_PIECES_END    = CUSTOM_PIECES - 1,
     ALL_PIECES          = 0,
 };
 static_assert(KING < PIECE_TYPE_NB, "KING exceeds PIECE_TYPE_NB.");
@@ -582,27 +576,37 @@ enum PieceSet : uint64_t {
 };
 
 enum RiderType : int {
-    NO_RIDER              = 0,
-    RIDER_BISHOP          = 1 << 0,
-    RIDER_ROOK_H          = 1 << 1,
-    RIDER_ROOK_V          = 1 << 2,
-    RIDER_CANNON_H        = 1 << 3,
-    RIDER_CANNON_V        = 1 << 4,
-    RIDER_LAME_DABBABA    = 1 << 5,
-    RIDER_HORSE           = 1 << 6,
-    RIDER_ELEPHANT        = 1 << 7,
-    RIDER_JANGGI_ELEPHANT = 1 << 8,
-    RIDER_CANNON_DIAG     = 1 << 9,
-    RIDER_NIGHTRIDER      = 1 << 10,
-    RIDER_GRASSHOPPER_H   = 1 << 11,
-    RIDER_GRASSHOPPER_V   = 1 << 12,
-    RIDER_GRASSHOPPER_D   = 1 << 13,
-    HOPPING_RIDERS = RIDER_CANNON_H | RIDER_CANNON_V | RIDER_CANNON_DIAG | RIDER_GRASSHOPPER_H
-                   | RIDER_GRASSHOPPER_V | RIDER_GRASSHOPPER_D,
+    NO_RIDER                = 0,
+    RIDER_BISHOP            = 1 << 0,
+    RIDER_ROOK_H            = 1 << 1,
+    RIDER_ROOK_V            = 1 << 2,
+    RIDER_CANNON_H          = 1 << 3,
+    RIDER_CANNON_V          = 1 << 4,
+    RIDER_LAME_DABBABA      = 1 << 5,
+    RIDER_HORSE             = 1 << 6,
+    RIDER_ELEPHANT          = 1 << 7,
+    RIDER_JANGGI_ELEPHANT_H = 1 << 8,
+    RIDER_JANGGI_ELEPHANT_V = 1 << 9,
+    RIDER_CANNON_D          = 1 << 10,
+    RIDER_CANNON_A          = 1 << 11,
+    RIDER_NIGHTRIDER_L      = 1 << 12,
+    RIDER_NIGHTRIDER_R      = 1 << 13,
+    RIDER_GRASSHOPPER_H     = 1 << 14,
+    RIDER_GRASSHOPPER_V     = 1 << 15,
+    RIDER_GRASSHOPPER_D     = 1 << 16,
+    RIDER_GRASSHOPPER_A     = 1 << 17,
+    RIDER_TYPE_NB           = 18,
+
+    RIDER_JANGGI_ELEPHANT = RIDER_JANGGI_ELEPHANT_H | RIDER_JANGGI_ELEPHANT_V,
+    RIDER_CANNON_DIAG     = RIDER_CANNON_D | RIDER_CANNON_A,
+    RIDER_NIGHTRIDER      = RIDER_NIGHTRIDER_L | RIDER_NIGHTRIDER_R,
+
+    GRASSHOPPER_RIDERS =
+      RIDER_GRASSHOPPER_H | RIDER_GRASSHOPPER_V | RIDER_GRASSHOPPER_D | RIDER_GRASSHOPPER_A,
+    HOPPING_RIDERS      = RIDER_CANNON_H | RIDER_CANNON_V | RIDER_CANNON_DIAG | GRASSHOPPER_RIDERS,
     LAME_LEAPERS        = RIDER_LAME_DABBABA | RIDER_HORSE | RIDER_ELEPHANT | RIDER_JANGGI_ELEPHANT,
-    ASYMMETRICAL_RIDERS = RIDER_HORSE | RIDER_JANGGI_ELEPHANT | RIDER_GRASSHOPPER_H
-                        | RIDER_GRASSHOPPER_V | RIDER_GRASSHOPPER_D,
-    NON_SLIDING_RIDERS = HOPPING_RIDERS | LAME_LEAPERS | RIDER_NIGHTRIDER,
+    ASYMMETRICAL_RIDERS = RIDER_HORSE | RIDER_JANGGI_ELEPHANT | GRASSHOPPER_RIDERS,
+    NON_SLIDING_RIDERS  = HOPPING_RIDERS | LAME_LEAPERS | RIDER_NIGHTRIDER,
 };
 
 extern Value PieceValue[PHASE_NB][PIECE_NB];
@@ -622,12 +626,11 @@ enum : int {
     DEPTH_QS = 0,
     // For transposition table entries where no searching at all was done
     // (whether regular or qsearch) we use DEPTH_UNSEARCHED, which should thus
-    // compare lower than any quiescence or regular depth. DEPTH_ENTRY_OFFSET
-    // is used only for the transposition table entry occupancy check (see tt.cpp),
+    // compare lower than any quiescence or regular depth. DEPTH_NONE is used
+    // for the transposition table entry occupancy check (see tt.cpp),
     // and should thus be lower than DEPTH_UNSEARCHED.
-    DEPTH_UNSEARCHED   = -2,
-    DEPTH_NONE         = -3,
-    DEPTH_ENTRY_OFFSET = DEPTH_NONE,
+    DEPTH_UNSEARCHED = -2,
+    DEPTH_NONE       = -3,
     // Fairy-Stockfish: only recaptures in deep quiescence search, and a
     // safeguard against too deep recursions in quiescence search
     DEPTH_QS_RECAPTURES = -5,
@@ -834,8 +837,6 @@ enum Square : int {
     SQUARE_BIT_MASK = 63,
     #endif
     SQ_MAX          = SQUARE_NB - 1,
-    SQUARE_NB_CHESS = 64,
-    SQUARE_NB_SHOGI = 81,
 };
 // clang-format on
 
@@ -961,9 +962,9 @@ inline Value mg_value(Score s) {
         constexpr T operator|(T d1, T d2) { return (T) ((int) d1 | (int) d2); } \
         constexpr T operator&(T d1, T d2) { return (T) ((int) d1 & (int) d2); } \
         constexpr T operator^(T d1, T d2) { return (T) ((int) d1 ^ (int) d2); } \
-        inline T&   operator|=(T& d1, T d2) { return (T&) ((int&) d1 |= (int) d2); } \
-        inline T&   operator&=(T& d1, T d2) { return (T&) ((int&) d1 &= (int) d2); } \
-        inline T&   operator^=(T& d1, T d2) { return (T&) ((int&) d1 ^= (int) d2); }
+        inline T&   operator|=(T& d1, T d2) { return d1 = d1 | d2; } \
+        inline T&   operator&=(T& d1, T d2) { return d1 = d1 & d2; } \
+        inline T&   operator^=(T& d1, T d2) { return d1 = d1 ^ d2; }
 
     #define ENABLE_BASE_OPERATORS_ON(T) \
         constexpr T operator+(T d1, int d2) { return T(int(d1) + d2); } \
@@ -1019,17 +1020,11 @@ constexpr PieceSet operator^(PieceSet ps1, PieceSet ps2) {
     return (PieceSet) ((uint64_t) ps1 ^ (uint64_t) ps2);
 }
 constexpr PieceSet operator^(PieceSet ps, PieceType pt) { return ps ^ piece_set(pt); }
-inline PieceSet&   operator|=(PieceSet& ps1, PieceSet ps2) {
-    return (PieceSet&) ((uint64_t&) ps1 |= (uint64_t) ps2);
-}
-inline PieceSet& operator|=(PieceSet& ps, PieceType pt) { return ps |= piece_set(pt); }
-inline PieceSet& operator&=(PieceSet& ps1, PieceSet ps2) {
-    return (PieceSet&) ((uint64_t&) ps1 &= (uint64_t) ps2);
-}
+inline PieceSet&   operator|=(PieceSet& ps1, PieceSet ps2) { return ps1 = ps1 | ps2; }
+inline PieceSet&   operator|=(PieceSet& ps, PieceType pt) { return ps |= piece_set(pt); }
+inline PieceSet&   operator&=(PieceSet& ps1, PieceSet ps2) { return ps1 = ps1 & ps2; }
 //inline PieceSet& operator&= (PieceSet& ps, PieceType pt) does not make sense
-inline PieceSet& operator^=(PieceSet& ps1, PieceSet ps2) {
-    return (PieceSet&) ((uint64_t&) ps1 ^= (uint64_t) ps2);
-}
+inline PieceSet& operator^=(PieceSet& ps1, PieceSet ps2) { return ps1 = ps1 ^ ps2; }
 inline PieceSet& operator^=(PieceSet& ps, PieceType pt) { return ps ^= piece_set(pt); }
 
 static_assert(piece_set(PAWN) & PAWN);
@@ -1199,6 +1194,12 @@ class Move {
     constexpr Square gating_square() const {
         return Square((data >> (2 * SQUARE_BITS + MOVE_TYPE_BITS + PIECE_TYPE_BITS))
                       & SQUARE_BIT_MASK);
+    }
+
+    // Whether the moves are the same apart from the gating square, or from the
+    // piece type in hand for drops
+    constexpr bool equal_except_gate(const Move& m) const {
+        return (data ^ m.data) % (1U << (2 * SQUARE_BITS + MOVE_TYPE_BITS + PIECE_TYPE_BITS)) == 0;
     }
 
     constexpr bool is_gating() const {

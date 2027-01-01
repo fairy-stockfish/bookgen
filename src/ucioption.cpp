@@ -101,7 +101,6 @@ static void on_numa_policy(const Option& o) {
     print_thread_binding_information(*mainEngine);
 }
 static void on_tb_path(const Option& o) { Tablebases::init(o); }
-// The bindings use the options without an engine instance
 static void load_networks() {
     if (mainEngine)
         mainEngine->load_networks();
@@ -114,10 +113,9 @@ static void on_variant_path(const Option& o) {
     std::string       path;
 
     while (std::getline(ss, path, SepChar))
-        variants.parse<false>(path);
+        load_variants(read_config(path));
 
-    reset_variant_cache();
-    Options["UCI_Variant"].set_combo(variants.get_keys());
+    Options["UCI_Variant"].set_combo(all_variants());
 }
 static void on_variant_set(const Option& o) {
     Eval::isChessVariant = o == "chess";
@@ -246,7 +244,7 @@ void init(OptionsMap& o) {
     o["Move Overhead"] << Option(10, 0, 5000);
     o["nodestime"] << Option(0, 0, 10000);
     o["UCI_Chess960"] << Option(false);
-    o["UCI_Variant"] << Option("chess", variants.get_keys(), on_variant_change);
+    o["UCI_Variant"] << Option("chess", all_variants(), on_variant_change);
     o["UCI_AnalyseMode"] << Option(false);
     o["UCI_LimitStrength"] << Option(false);
     o["UCI_Elo"] << Option(1350, 500, 2850);
@@ -379,15 +377,6 @@ Option::Option(double v, int minv, int maxv, OnChange f) :
     max(maxv),
     on_change(f) {
     defaultValue = currentValue = std::to_string(v);
-}
-
-Option::Option(const char* v, const char* cur, OnChange f) :
-    type("combo"),
-    min(0),
-    max(0),
-    on_change(f) {
-    defaultValue = v;
-    currentValue = cur;
 }
 
 // Spin values are accepted if strtod() parses them (see value_in_range()), so read

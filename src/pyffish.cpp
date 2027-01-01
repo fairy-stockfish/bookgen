@@ -9,13 +9,7 @@
 #include "misc.h"
 #include "types.h"
 #include "bitboard.h"
-#include "evaluate.h"
 #include "position.h"
-#include "search.h"
-#include "syzygy/tbprobe.h"
-#include "thread.h"
-#include "tt.h"
-#include "engine.h"
 #include "uci.h"
 #include "piece.h"
 #include "variant.h"
@@ -198,8 +192,6 @@ extern "C" PyObject* pyffish_getSAN(PyObject* self, PyObject* args) {
         Py_XDECREF(moveList);
         return NULL;
     }
-    if (notation == NOTATION_DEFAULT)
-        notation = default_notation(pos.variant());
     Py_XDECREF(moveList);
     Move m = parseMove(pos, move);
     if (m == MOVE_NONE)
@@ -226,8 +218,6 @@ extern "C" PyObject* pyffish_getSANmoves(PyObject* self, PyObject* args) {
         Py_XDECREF(sanMoves);
         return NULL;
     }
-    if (notation == NOTATION_DEFAULT)
-        notation = default_notation(pos.variant());
 
     int numMoves = PyList_Size(moveList);
     for (int i = 0; i < numMoves; i++)
@@ -568,9 +558,6 @@ PyMODINIT_FUNC PyInit__pyffish() {
     Bitboards::init();
     Position::init();
     Bitbases::init();
-    static Engine engine;
-    engine.resize_threads();
-    engine.search_clear();  // After threads are up
 
     return module;
 };

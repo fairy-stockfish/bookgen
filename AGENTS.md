@@ -36,12 +36,15 @@ make -j2 ARCH=x86-64 largeboards=yes build
 
 # Binary that selects the best architecture at runtime (also arm64-universal)
 make -j2 ARCH=x86-64-universal build
+
+# The same with 8x8 and large boards in one binary, which switches with the variant
+make -j2 ARCH=x86-64-universal build largeboards=both
 ```
 
 ### Python Bindings (pyffish)
 ```bash
 # Build Python bindings (from repository root)
-python3 setup.py install
+pip install .
 
 # Alternative: Install from PyPI
 pip install pyffish
@@ -87,8 +90,8 @@ All test commands below assume the current directory is `src/`.
 ../tests/perft.sh chess      # Chess only
 ../tests/perft.sh largeboard # Large board variants only
 
-# Regression testing
-../tests/regression.sh
+# Regression testing of bench numbers against another build
+../tests/regression.sh ./old_engine ./new_engine ""
 
 # Reproducible search test
 ../tests/reprosearch.sh
@@ -103,6 +106,8 @@ All test commands below assume the current directory is `src/`.
 ### Directory Structure
 ```
 src/                  # Core C++ engine source
+src/universal/        # Entry points and tools of the universal binaries
+scripts/              # Net download and universal binary checks
 tests/                # Test scripts and data
 .github/workflows/    # CI/CD configurations
 ```
@@ -115,7 +120,7 @@ tests/                # Test scripts and data
 ### Key Source Files in `src/`
 - **`variant.h`**: Variant rule properties
 - **`variant.cpp`**: Variant-specific game rules
-- **`variant.ini`**: Variant rule configuration examples and documentation of variant properties
+- **`variants.ini`**: Variant rule configuration examples and documentation of variant properties
 - **`position.h`**: Position representation
 - **`position.cpp`**: Board logic
 - **`movegen.cpp`**: Move generation logic
@@ -132,6 +137,7 @@ tests/                # Test scripts and data
 - **`release.yml`**: Binary releases for multiple platforms
 - **`wheels.yml`**: Python package builds
 - **`ffishjs.yml`**: JavaScript binding builds
+- **`clang-format.yml`**: C++ formatting check
 
 ## Common Development Patterns
 

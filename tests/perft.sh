@@ -19,12 +19,12 @@ cat << 'EOF' > $EXPECT_SCRIPT
 set timeout 120
 lassign [lrange $argv 0 5] var pos depth result chess960 logfile
 log_file -noappend $logfile
-spawn ./stockfish
+spawn ./stockfish load variants.ini
 send "setoption name UCI_Chess960 value $chess960\n"
 send "setoption name UCI_Variant value $var\n"
 send "position $pos\ngo perft $depth\n"
 expect {
-  "Nodes searched? $result" {}
+  "Nodes searched? $result\r" {}
   timeout {puts "TIMEOUT: Expected $result nodes"; exit 1}
   eof {puts "EOF: Stockfish crashed"; exit 2}
 }
@@ -181,8 +181,10 @@ if [[ $1 == "all" || $1 == "variant" ]]; then
   run_test breakthrough startpos 4 256036
   run_test breakthrough "fen 1p2pp1p/2p2ppp/2P5/8/8/3P2P1/1p1P2PP/1PP1PP1P w - - 1 26" 4 121264
   run_test clobber startpos 3 80063
+  run_test cfour-anyside startpos 4 249628
   run_test flipello startpos 7 55092
   run_test flipersi startpos 9 38208
+  run_test crusade startpos 1 112
   # 960 variants
   run_test atomic "fen 8/8/8/8/8/8/2k5/rR4KR w KQ - 0 1" 4 61401 true
   run_test atomic "fen r3k1rR/5K2/8/8/8/8/8/8 b kq - 0 1" 4 98729 true
@@ -190,6 +192,9 @@ if [[ $1 == "all" || $1 == "variant" ]]; then
   run_test atomic "fen 1R4kr/4K3/8/8/8/8/8/8 b k - 0 1" 4 17915 true
   run_test extinction "fen rnbqb1kr/pppppppp/8/8/8/8/PPPPPPPP/RNBQB1KR w AHah - 0 1" 4 195286 true
   run_test seirawan "fen qbbrnkrn/pppppppp/8/8/8/8/PPPPPPPP/QBBRNKRN[HEhe] w ABCDEFGHabcdefgh - 0 1" 3 21170 true
+  run_test duck "fen 4k3/8/8/8/8/8/8/6KR w H - 0 1" 2 216000 true
+  run_test atlantis "fen 1n4kr/8/8/8/8/8/8/N5KR w Hh - 0 1" 3 41187 true
+  run_test opposite-castling "fen r5kr/8/8/8/8/8/8/R5KR w AHah - 0 1" 2 478 true
 fi
 
 # large-board variants
@@ -230,6 +235,7 @@ if [[ $1 == "all" ||  $1 == "largeboard" ]]; then
 
   # non-chess
   run_test flipello10 startpos 7 55180
+  run_test annexation startpos 5 1328
 fi
 
 # special variants

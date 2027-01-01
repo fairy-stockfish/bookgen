@@ -18,7 +18,6 @@
 
 #include <string>
 #include <iostream>
-#include <fstream>
 #include <sstream>
 
 #include "parser.h"
@@ -1048,7 +1047,7 @@ Variant* almost_variant() {
 // One queen is replaced by a chancellor
 // https://en.wikipedia.org/wiki/Almost_chess#Sort_of_almost_chess
 Variant* sortofalmost_variant() {
-    Variant* v          = chess_variant();
+    Variant* v          = chess_variant()->init();
     v->pieceToCharTable = "PNBRQ...........CKpnbrq...........ck";
     v->add_piece(CHANCELLOR, 'c');
     v->startFen                   = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBCKBNR w KQkq - 0 1";
@@ -2007,7 +2006,7 @@ Variant* Variant::conclude() {
     if (!doubleStepRegion[WHITE] && !doubleStepRegion[BLACK])
         doubleStep = false;
 
-    // Board mask. Variants might be initialized before bitboards, so do not use BoardSizeBB.
+    // Board mask
     boardBB = 0;
     for (File f = FILE_A; f <= maxFile && f < FILE_NB; ++f)
         boardBB |= file_bb(f);
@@ -2031,6 +2030,8 @@ Variant* Variant::conclude() {
     fastAttacksXiangqi =
       !(pieceTypes & ~XIANGQI_PIECES) && kingType == WAZIR && !cambodianMoves && !diagonalLines;
     fastAttacksJanggi = !(pieceTypes & ~JANGGI_PIECES) && kingType == WAZIR && !cambodianMoves;
+    // Only direct and discovered checks by simple pieces are possible
+    fastChecks = (fastAttacks || fastAttacks2) && !petrifyOnCaptureTypes;
     // Only moving a pinned piece can expose the king to an attack
     fastLegal = kingType == KING && !restrictedMobility && !cambodianMoves && !diagonalLines
              && !flyingGeneral && !blastOnCapture && wallingRule == NO_WALLING;
@@ -2189,7 +2190,8 @@ Variant* Variant::conclude() {
     //Otherwise optimize to pieces actually in the game.
     else
     {
-        connectPieceTypesTrimmed = connectPieceTypes & pieceTypes;
+        connectPieceTypesTrimmed =
+          connectPieceTypes & ALL_PIECES ? pieceTypes : connectPieceTypes & pieceTypes;
     };
 
     return this;
@@ -2223,7 +2225,8 @@ void VariantMap::parse_istream(std::istream& file) {
                 if (DoCheck && !input.empty() && input.find('=') == std::string::npos)
                     std::cerr << "Invalid syntax: '" << input << "'." << std::endl;
                 if (std::getline(std::getline(ss, key, '=') >> std::ws, value) && !key.empty())
-                    attribs[key.erase(key.find_last_not_of(" ") + 1)] = value;
+                    attribs[key.erase(key.find_last_not_of(" \t") + 1)] =
+                      value.erase(value.find_last_not_of(" \t") + 1);
             }
         }
 
@@ -2245,7 +2248,8 @@ void VariantMap::parse_istream(std::istream& file) {
             // Reject variants with unsupported combinations of options
             for (const std::string& error : parser.get_errors())
                 std::cerr << "Variant '" << variant << "' rejected: " << error << std::endl;
-            if (v->maxFile <= FILE_MAX && v->maxRank <= RANK_MAX && parser.get_errors().empty())
+            // There is no variant if the board size is not supported
+            if (v && parser.get_errors().empty())
             {
                 add(variant, v);
                 // In order to allow inheritance, we need to temporarily add configured variants
@@ -2265,24 +2269,8 @@ void VariantMap::parse_istream(std::istream& file) {
     }
 }
 
-/// VariantMap::parse reads variants from an INI-style configuration file.
-
-template<bool DoCheck>
-void VariantMap::parse(std::string path) {
-    if (path.empty() || path == "<empty>")
-        return;
-    std::ifstream file(path);
-    if (!file.is_open())
-    {
-        std::cerr << "Unable to open file " << path << std::endl;
-        return;
-    }
-    parse_istream<DoCheck>(file);
-    file.close();
-}
-
-template void VariantMap::parse<true>(std::string path);
-template void VariantMap::parse<false>(std::string path);
+template void VariantMap::parse_istream<true>(std::istream& file);
+template void VariantMap::parse_istream<false>(std::istream& file);
 
 void VariantMap::add(std::string s, Variant* v) {
     insert(std::pair<std::string, const Variant*>(s, v->conclude()));

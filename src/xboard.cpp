@@ -57,6 +57,9 @@ void StateMachine::go(Search::LimitsType searchLimits, bool ponder) {
     searchLimits.startTime = now();  // As early as possible!
 
     searchLimits.ponderMode = ponder;
+    // The level command gives the moves per time control, not the moves left
+    if (searchLimits.movestogo > 0)
+        searchLimits.movestogo -= (pos.game_ply() - startPly) / 2 % searchLimits.movestogo;
     mainEngine->verify_networks();
     Threads.start_thinking(Options, pos, states, searchLimits);
 }
@@ -78,7 +81,8 @@ void StateMachine::ponder() {
     sync_cout << "Hint: " << UCI::move(pos, ponderMove) << sync_endl;
     ponderHighlight = highlight(UCI::square(pos, from_sq(ponderMove)));
     do_move(ponderMove);
-    ponderMove = MOVE_NONE;
+    ponderMove  = MOVE_NONE;
+    ponderClock = limits.time[pos.side_to_move()];
     go(limits, true);
 }
 
@@ -160,6 +164,31 @@ void StateMachine::setboard(std::string fen) {
     // recreated whenever the number of threads changes
     pos.set(variants.find(Options["UCI_Variant"])->second, fen, Options["UCI_Chess960"],
             &states->back(), nullptr);
+    startPly = pos.game_ply();
+}
+
+void StateMachine::save(BoardSizes::State& state) const {
+    state.playColor = playColor;
+    for (Color c : {WHITE, BLACK})
+    {
+        state.time[c] = limits.time[c];
+        state.inc[c]  = limits.inc[c];
+    }
+    state.movetime  = limits.movetime;
+    state.movestogo = limits.movestogo;
+    state.depth     = limits.depth;
+}
+
+void StateMachine::restore(const BoardSizes::State& state) {
+    playColor = Color(state.playColor);
+    for (Color c : {WHITE, BLACK})
+    {
+        limits.time[c] = state.time[c];
+        limits.inc[c]  = state.inc[c];
+    }
+    limits.movetime  = state.movetime;
+    limits.movestogo = state.movestogo;
+    limits.depth     = state.depth;
 }
 
 // do_move() is called when engine needs to apply a move when using XBoard protocol.
@@ -257,7 +286,7 @@ void StateMachine::process_command(std::string token, std::istringstream& is) {
     if (token == "protover")
     {
         std::string vars = "chess";
-        for (std::string v : variants.get_keys())
+        for (std::string v : all_variants())
             if (v != "chess")
                 vars += "," + v;
         sync_cout << "feature setboard=1 usermove=1 time=1 memory=1 smp=1 colors=0 draw=0 "
@@ -316,20 +345,27 @@ void StateMachine::process_command(std::string token, std::istringstream& is) {
         stop();
         // Other variants are selected by the variant command after this one
         if (Options["UCI_Variant"] != "chess")
+        {
+            if (switch_build_for("chess"))
+                return;
             Options["UCI_Variant"].set_default("chess");
-        Search::clear();
+        }
+        mainEngine->search_clear();
         setboard();
         // play second by default
         playColor    = ~pos.side_to_move();
         limits.depth = 0;
-        Threads.sit  = false;
         Partner.reset();
     }
     else if (token == "variant")
     {
         stop();
         if (is >> token)
+        {
+            if (switch_build_for(token))
+                return;
             Options["UCI_Variant"] = token;
+        }
         setboard();
     }
     else if (token == "force" || token == "result")
@@ -485,6 +521,8 @@ void StateMachine::process_command(std::string token, std::istringstream& is) {
             bool thinking = stop();
             if (Options[name].get_type() == "check")
                 value = value == "1" ? "true" : "false";
+            if (&Options[name] == &Options["UCI_Variant"] && switch_build_for(value))
+                return;
             Options[name] = value;
             if (Options["UCI_AnalyseMode"])
                 go(analysisLimits);
@@ -568,7 +606,10 @@ void StateMachine::process_command(std::string token, std::istringstream& is) {
                                ::tolower);
                 fen = pos.fen(false, false, 0, white_holdings + black_holdings);
             }
+            // The game continues, so keep its start
+            const int ply = startPly;
             setboard(fen);
+            startPly = ply;
         }
         // restart search
         if (thinking)
@@ -604,7 +645,11 @@ void StateMachine::process_command(std::string token, std::istringstream& is) {
         if (Threads.main_manager()->ponder)
         {
             assert(moveList.size());
-            if (token == UCI::move(pos, moveList.back()))
+            // The ponder search starts before the GUI sends the clock after our last move.
+            // The time management uses less than 90% of the clock, so the search can go on
+            // if at least that much is left. Otherwise search again with the current clock.
+            if (token == UCI::move(pos, moveList.back())
+                && limits.time[pos.side_to_move()] >= ponderClock * 9 / 10)
             {
                 // ponderhit
                 moveAfterSearch                = true;

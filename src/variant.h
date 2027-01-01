@@ -190,6 +190,7 @@ struct Variant {
     bool        fastAttacks2       = true;
     bool        fastAttacksXiangqi = true;
     bool        fastAttacksJanggi  = true;
+    bool        fastChecks         = true;
     bool        fastLegal          = true;
     std::string nnueAlias          = "";
     // NNUE feature layouts: with king buckets (HalfKA) if the variant has a
@@ -252,8 +253,6 @@ struct Variant {
 class VariantMap: public std::map<std::string, const Variant*> {
    public:
     void init();
-    template<bool DoCheck>
-    void parse(std::string path);
     template<bool DoCheck>
     void                     parse_istream(std::istream& file);
     void                     clear_all();

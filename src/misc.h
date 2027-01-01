@@ -174,7 +174,7 @@ std::string compiler_info();
 // which can be quite slow.
 void prefetch(void* addr);
 
-void start_logger(const std::string& fname);
+void start_logger(const std::string& fname, bool append = false);
 
 std::optional<usize> str_to_size_t(const std::string& s);
 
@@ -499,8 +499,6 @@ extern std::string workingDirectory;  // path of the working directory
 #else
     #define RESTRICT
 #endif
-
-void set_console_utf8();
 
 }  // namespace Stockfish
 
